@@ -1,0 +1,3 @@
+version = 1
+read_only = ["lookup"]
+tainted_arguments = "deny"
