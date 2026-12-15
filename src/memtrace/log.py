@@ -130,9 +130,13 @@ def scan(
 
 
 def _journal(path: Path, event: dict[str, object], phase: str) -> None:
-    with path.open("ab") as stream:
-        # A fresh frame also separates an earlier, torn journal event.
-        stream.write(b"\n" + encode({**event, "phase": phase}) + b"\n")
+    with path.open("a+b") as stream:
+        if stream.seek(0, os.SEEK_END):
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                # Preserve a prior torn audit event and separate the new frame.
+                stream.write(b"\n")
+        stream.write(encode({**event, "phase": phase}) + b"\n")
         stream.flush()
         os.fsync(stream.fileno())
     sync_parent(path)

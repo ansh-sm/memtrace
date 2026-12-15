@@ -6,10 +6,9 @@ through `Agent.act(context) -> Action`. The harness owns context assembly and
 passes proposals to tool policy. This keeps model output on the same side of the
 trust boundary as other untrusted inputs.
 
-The gateway mediates all reads and writes. M1 will choose persistence and define
-the write commit point. Authoritative provenance should live separately from a
-rebuildable vector index so retrieval failures cannot determine whether a
-signed write exists.
+The gateway mediates all reads and writes. The verified JSONL log is
+authoritative. The [gateway design](gateway-and-log.md) defines the commit point
+and how it rebuilds a disposable vector index from the log.
 
 Context assembly records the memory and untrusted inputs each agent sees. A
 write after tainted exposure is conservatively marked derived and links to its

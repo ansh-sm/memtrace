@@ -12,7 +12,16 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from memtrace.entry import Entry, EntryMetadata, SourceType, content_digest
-from memtrace.log import LogError, LogFile, ProvenanceLog, WriterLocked, scan
+from memtrace.log import (
+    LogError,
+    LogFile,
+    ProvenanceLog,
+    SignatureCheck,
+    WriterLocked,
+    scan,
+)
+from memtrace.signing import GatewayKey, PublicVerifier
+from memtrace.verify import verify_log
 
 _PHASES = ("partial", "before_sync", "after_sync", "acknowledged")
 
@@ -23,7 +32,12 @@ def _signature_check(entry: Entry) -> None:
         raise LogError("test signature mismatch")
 
 
-def _entry(log: ProvenanceLog, entry_id: str, parents: tuple[str, ...] = ()) -> Entry:
+def _entry(
+    log: ProvenanceLog,
+    entry_id: str,
+    parents: tuple[str, ...] = (),
+    key: GatewayKey | None = None,
+) -> Entry:
     meta = EntryMetadata(
         "lab",
         entry_id,
@@ -35,7 +49,10 @@ def _entry(log: ProvenanceLog, entry_id: str, parents: tuple[str, ...] = ()) -> 
         "2026-12-15T00:00:00.000000Z",
         log.head,
     )
-    return Entry(meta, entry_id, meta.digest(), "0" * 128)
+    digest = meta.digest()
+    return Entry(
+        meta, entry_id, digest, key.sign(digest) if key is not None else "0" * 128
+    )
 
 
 class SimulatedCrash(Exception):
@@ -72,23 +89,40 @@ class CrashFile(LogFile):
             stream.truncate(self.synced_offset)
 
 
-def _baseline(path: Path) -> None:
-    with ProvenanceLog(path, "lab", _signature_check) as log:
-        log.append(_entry(log, "first"))
+def _baseline(path: Path, key: GatewayKey | None = None) -> None:
+    check = (
+        PublicVerifier(key.public_hex).check_entry
+        if key is not None
+        else _signature_check
+    )
+    with ProvenanceLog(path, "lab", check) as log:
+        log.append(_entry(log, "first", key=key))
 
 
-def _recover(path: Path) -> list[str]:
-    with ProvenanceLog(path, "lab", _signature_check):
+def _recover(path: Path, check: SignatureCheck = _signature_check) -> list[str]:
+    with ProvenanceLog(path, "lab", check):
         with path.open("rb") as stream:
-            entries, partial = scan(stream, "lab", _signature_check)
+            entries, partial = scan(stream, "lab", check)
     assert partial is None
     return [entry.metadata.entry_id for entry in entries]
 
 
+@pytest.fixture(scope="module")
+def crash_key(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, GatewayKey]:
+    path = tmp_path_factory.mktemp("crash-key") / "private" / "gateway.key"
+    return path, GatewayKey.generate(path)
+
+
 @pytest.mark.parametrize("phase", _PHASES)
-def test_simulated_loss_of_unsynced_bytes(tmp_path: Path, phase: str) -> None:
+def test_simulated_loss_of_unsynced_bytes(
+    tmp_path: Path,
+    phase: str,
+    crash_key: tuple[Path, GatewayKey],
+) -> None:
     path = tmp_path / "log.jsonl"
-    _baseline(path)
+    _, key = crash_key
+    check = PublicVerifier(key.public_hex).check_entry
+    _baseline(path, key)
     wrappers: list[CrashFile] = []
     acknowledged = ["first"]
 
@@ -102,19 +136,24 @@ def test_simulated_loss_of_unsynced_bytes(tmp_path: Path, phase: str) -> None:
 
     with (
         pytest.raises(SimulatedCrash),
-        ProvenanceLog(path, "lab", _signature_check, file_factory=wrap) as log,
+        ProvenanceLog(path, "lab", check, file_factory=wrap) as log,
     ):
-        log.append(_entry(log, "second", ("first",)))
+        log.append(_entry(log, "second", ("first",), key))
         acknowledged.append("second")
         stop()
 
     wrappers[0].discard_unsynced_bytes(path)
-    actual = _recover(path)
+    actual = _recover(path, check)
+    assert verify_log(path, log_id="lab", public_key=key.public_hex).entries == len(
+        actual
+    )
     assert set(acknowledged) <= set(actual)
     assert actual == (["first", "second"] if phase in _PHASES[2:] else ["first"])
 
 
-def _worker(path: Path, phase: str) -> None:
+def _worker(path: Path, phase: str, key_path: Path) -> None:
+    key = GatewayKey.load(key_path)
+
     def stop() -> None:
         print(phase, flush=True)
         while True:
@@ -123,19 +162,25 @@ def _worker(path: Path, phase: str) -> None:
     with ProvenanceLog(
         path,
         "lab",
-        _signature_check,
+        PublicVerifier(key.public_hex).check_entry,
         file_factory=lambda file: CrashFile(file, phase, stop),
     ) as log:
-        log.append(_entry(log, "second", ("first",)))
+        log.append(_entry(log, "second", ("first",), key))
         stop()
 
 
 @pytest.mark.parametrize("phase", _PHASES)
-def test_process_death_and_recovery(tmp_path: Path, phase: str) -> None:
+def test_process_death_and_recovery(
+    tmp_path: Path,
+    phase: str,
+    crash_key: tuple[Path, GatewayKey],
+) -> None:
     path = tmp_path / "log.jsonl"
-    _baseline(path)
+    key_path, key = crash_key
+    check = PublicVerifier(key.public_hex).check_entry
+    _baseline(path, key)
     with subprocess.Popen(
-        [sys.executable, __file__, str(path), phase],
+        [sys.executable, __file__, str(path), phase, str(key_path)],
         stdout=subprocess.PIPE,
         text=True,
     ) as child:
@@ -149,7 +194,7 @@ def test_process_death_and_recovery(tmp_path: Path, phase: str) -> None:
         try:
             assert messages.get(timeout=15) == phase
             with pytest.raises(LogError, match="another writer"):
-                with ProvenanceLog(path, "lab", _signature_check):
+                with ProvenanceLog(path, "lab", check):
                     pytest.fail("second writer acquired the lock")
         finally:
             child.kill()
@@ -158,7 +203,7 @@ def test_process_death_and_recovery(tmp_path: Path, phase: str) -> None:
     deadline = time.monotonic() + 3
     while True:
         try:
-            ids = _recover(path)
+            ids = _recover(path, check)
             break
         except WriterLocked:
             # Windows can finish process termination before reclaiming the file lock.
@@ -166,6 +211,7 @@ def test_process_death_and_recovery(tmp_path: Path, phase: str) -> None:
                 raise
             time.sleep(0.02)
     assert "first" in ids
+    assert verify_log(path, log_id="lab", public_key=key.public_hex).entries == len(ids)
     if phase in _PHASES[2:]:
         assert "second" in ids
     if phase == "partial":
@@ -201,4 +247,4 @@ def test_bad_framed_record_is_never_repaired(tmp_path: Path) -> None:
 
 
 if __name__ == "__main__":
-    _worker(Path(sys.argv[1]), sys.argv[2])
+    _worker(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
