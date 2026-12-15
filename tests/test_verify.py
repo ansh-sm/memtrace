@@ -128,7 +128,11 @@ def test_verifier_reports_first_bad_record(
     assert path.read_bytes() == expected
 
 
-@pytest.mark.parametrize("replace_entire_log", [False, True])
+@pytest.mark.parametrize(
+    "replace_entire_log",
+    [False, True],
+    ids=["tail-truncation", "whole-log-replacement"],
+)
 def test_replacement_and_truncation_need_anchor(
     key: GatewayKey,
     log_files: tuple[Path, Path, tuple[Entry, ...]],
@@ -144,6 +148,9 @@ def test_replacement_and_truncation_need_anchor(
         failure = "checkpoint head does not match"
     else:
         changed = entries[:2]
+        # The truncated log still matches this older checkpoint. The verifier
+        # must select seq 3 from the same archive and reject the shorter log.
+        issue_checkpoint(path, anchors, "lab", changed, key)
         failure = "shorter than checkpoint seq 3"
     _write(path, changed)
     report = verify_log(path, log_id="lab", public_key=key.public_hex)
@@ -151,6 +158,29 @@ def test_replacement_and_truncation_need_anchor(
     assert report.checkpoint_seq is None
     with pytest.raises(LogError, match=failure):
         verify_log(path, log_id="lab", public_key=key.public_hex, checkpoints=anchors)
+
+
+def test_verify_and_recovery_reject_bad_middle_record(
+    key: GatewayKey,
+    log_files: tuple[Path, Path, tuple[Entry, ...]],
+) -> None:
+    path, _, (first, second, third) = log_files
+    _write(path, (first, replace(second, content="corrupted"), third))
+    damaged = path.read_bytes()
+    verifier = PublicVerifier(key.public_hex)
+
+    with pytest.raises(
+        LogError, match="record 2 at byte [0-9]+: content hash mismatch"
+    ):
+        verify_log(path, log_id="lab", public_key=key.public_hex)
+    with pytest.raises(
+        LogError, match="record 2 at byte [0-9]+: content hash mismatch"
+    ):
+        with ProvenanceLog(path, "lab", verifier.check_entry):
+            pytest.fail("recovery opened a log with a corrupt middle record")
+
+    assert path.read_bytes() == damaged
+    assert not path.with_name(path.name + ".recovery.jsonl").exists()
 
 
 def test_verify_cli_and_partial_tail(
