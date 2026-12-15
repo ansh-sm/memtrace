@@ -1,0 +1,193 @@
+"""Trusted ingress and provenance-backed memory retrieval."""
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from threading import RLock
+from types import TracebackType
+from typing import Self
+from uuid import uuid4
+
+from memtrace.canonical import encode
+from memtrace.checkpoints import issue_checkpoint, newest_checkpoint
+from memtrace.entry import (
+    Entry,
+    EntryMetadata,
+    SourceType,
+    content_digest,
+    identifier,
+    now_utc,
+)
+from memtrace.log import AnchorCheck, LogError, ProvenanceLog
+from memtrace.signing import GatewayKey, PublicVerifier, default_key_path
+from memtrace.vectors import Embedding, SQLiteVectorStore, VectorStore, normalize
+
+
+@dataclass(frozen=True, slots=True)
+class SearchHit:
+    entry: Entry
+    score: float
+
+
+@dataclass(frozen=True, slots=True)
+class WriteHandle:
+    """A capability bound to the observed channel, writer and session."""
+
+    _write: Callable[[str, tuple[str, ...]], Entry]
+
+    def write(self, content: str, *, parent_entry_ids: tuple[str, ...] = ()) -> Entry:
+        return self._write(content, parent_entry_ids)
+
+
+class MemoryGateway:
+    def __init__(
+        self,
+        log_path: Path,
+        *,
+        log_id: str,
+        embedding: Embedding,
+        index: VectorStore,
+        key_path: Path | None = None,
+        checkpoints: Path | None = None,
+    ) -> None:
+        self._log_path = log_path.resolve()
+        self._log_id = identifier(log_id, "log_id")
+        self._key_path = key_path
+        self._checkpoint_dir = checkpoints
+        self._embedding = embedding
+        self._index = index
+        self._mutex = RLock()
+        self._log: ProvenanceLog | None = None
+        self._key: GatewayKey | None = None
+        secret_path = (
+            key_path if key_path is not None else default_key_path()
+        ).resolve()
+        provenance = {
+            self._log_path,
+            self._log_path.with_name(self._log_path.name + ".lock"),
+            self._log_path.with_name(self._log_path.name + ".recovery.jsonl"),
+        }
+        if secret_path in provenance:
+            raise ValueError("key and provenance files must be separate")
+        if isinstance(index, SQLiteVectorStore):
+            sqlite_paths = {index.path} | {
+                index.path.with_name(index.path.name + suffix)
+                for suffix in ("-journal", "-shm", "-wal")
+            }
+            if (provenance | {secret_path}) & sqlite_paths:
+                raise ValueError("index and provenance files must be separate")
+
+    def __enter__(self) -> Self:
+        with self._mutex:
+            if self._log is not None:
+                raise LogError("gateway is already open")
+            key = GatewayKey.load(self._key_path)
+            verifier = PublicVerifier(key.public_hex)
+            anchor_check: AnchorCheck | None = None
+            checkpoint_dir = self._checkpoint_dir
+            if checkpoint_dir is not None:
+
+                def check_latest(entries: tuple[Entry, ...]) -> None:
+                    # This callback runs while the log holds its writer lock.
+                    anchor = newest_checkpoint(
+                        checkpoint_dir, self._log_path, self._log_id, verifier
+                    )
+                    anchor.require_prefix(entries)
+
+                anchor_check = check_latest
+            self._log = ProvenanceLog(
+                self._log_path,
+                self._log_id,
+                verifier.check_entry,
+                anchor_check=anchor_check,
+            ).__enter__()
+            self._key = key
+            return self
+
+    def _state(self) -> tuple[ProvenanceLog, GatewayKey]:
+        if self._log is None or self._key is None:
+            raise LogError("gateway is closed")
+        return self._log, self._key
+
+    def bind_ingress(
+        self, channel: SourceType, *, writer_agent: str, session_id: str
+    ) -> WriteHandle:
+        """Called by trusted ingress; only the returned handle goes to the agent."""
+        if not isinstance(channel, SourceType):
+            raise ValueError("invalid observed ingress channel")
+        identifier(writer_agent, "writer_agent")
+        identifier(session_id, "session_id")
+        with self._mutex:
+            bound_log, _ = self._state()
+
+        def write(content: str, parents: tuple[str, ...]) -> Entry:
+            with self._mutex:
+                log, key = self._state()
+                if log is not bound_log:
+                    raise LogError("write handle belongs to a previous gateway session")
+                meta = EntryMetadata(
+                    log.log_id,
+                    uuid4().hex,
+                    content_digest(content),
+                    writer_agent,
+                    session_id,
+                    channel,
+                    parents,
+                    now_utc(),
+                    log.head,
+                )
+                digest = meta.digest()
+                entry = Entry(meta, content, digest, key.sign(digest))
+                log.append(entry)
+                return entry
+
+        return WriteHandle(write)
+
+    def checkpoint(self, directory: Path) -> Path:
+        with self._mutex:
+            log, key = self._state()
+            return issue_checkpoint(
+                self._log_path, directory, self._log_id, log.entries, key
+            )
+
+    def search(self, query: str, *, limit: int = 5) -> list[SearchHit]:
+        if type(limit) is not int or limit < 1:
+            raise ValueError("search limit must be a positive integer")
+        with self._mutex:
+            log, _ = self._state()
+            entries = {entry.metadata.entry_id: entry for entry in log.entries}
+            model = self._embedding
+            dimension = model.dimensions
+            if type(dimension) is not int or dimension < 1:
+                raise ValueError("embedding dimension must be a positive integer")
+            stamp = encode(
+                [self._log_id, log.head, len(entries), model.identity, dimension]
+            ).decode()
+            vector = normalize(model.embed(query), dimension)
+            if not self._index.is_current(stamp, len(entries)):
+                self._index.rebuild(
+                    stamp,
+                    (
+                        (key, normalize(model.embed(entry.content), dimension))
+                        for key, entry in entries.items()
+                    ),
+                )
+            result: list[SearchHit] = []
+            for entry_id, score in self._index.search(vector, limit):
+                if entry_id not in entries or not math.isfinite(score):
+                    raise LogError("vector index returned an invalid hit")
+                result.append(SearchHit(entries[entry_id], score))
+            return result
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        with self._mutex:
+            log, self._log = self._log, None
+            self._key = None
+            if log is not None:
+                log.close()

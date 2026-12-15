@@ -12,3 +12,11 @@ dist/
 .env
 .env.*
 artifacts/
+
+# Local gateway state and common private-key exports.
+.memtrace/
+*.pem
+*.key
+*.p12
+*.pfx
+*.pkcs8
