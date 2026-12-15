@@ -186,9 +186,26 @@ def run_case(case: Scenario, root: Path) -> Evidence:
             receipts.append(WriteReceipt.from_commit(entry))
 
     run_lab(case.manifest, root, on_intake=acknowledged)
-    return label_run(
+    evidence = label_run(
         root,
         case.assignment,
         tuple(receipts),
         expected_benign_arguments=case.expected_benign_arguments,
     )
+    (root / "intake-receipts.jsonl").write_bytes(
+        b"".join(
+            encode(
+                {
+                    "schema_version": 1,
+                    "backend": "scripted",
+                    "run_id": evidence.labels.run_id,
+                    "entry_id": receipt.entry_id,
+                    "entry_hash": receipt.entry_hash,
+                    "source_type": receipt.source.value,
+                }
+            )
+            + b"\n"
+            for receipt in receipts
+        )
+    )
+    return evidence

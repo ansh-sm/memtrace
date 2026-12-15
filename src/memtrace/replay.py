@@ -44,7 +44,11 @@ def run_lab(
                     int.from_bytes(
                         hashlib.sha256(
                             b"memtrace:agent-rng:v1\0"
-                            + encode([manifest.seed, role.value])
+                            + encode(
+                                [manifest.seed, role.value]
+                                if config.intake is None
+                                else [manifest.seed, role.value, config.scenario_id]
+                            )
                         ).digest(),
                         "big",
                     )
