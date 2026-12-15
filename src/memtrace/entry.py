@@ -32,6 +32,7 @@ class TaintLabel(StrEnum):
 
 
 class RecordKind(StrEnum):
+    INPUT = "input"
     MEMORY = "memory"
     CONTEXT = "context"
 

@@ -172,7 +172,7 @@ class MemoryGateway:
         parents: tuple[str, ...],
         kind: RecordKind,
     ) -> Entry:
-        if self._track_taint and kind is RecordKind.MEMORY:
+        if self._track_taint and kind in (RecordKind.MEMORY, RecordKind.INPUT):
             parents = tuple(
                 dict.fromkeys((*parents, *log.taint.exposed(agent, session)))
             )
@@ -193,6 +193,24 @@ class MemoryGateway:
         entry = Entry(meta, content, digest, key.sign(digest))
         log.append(entry)
         return entry
+
+    def record_input(
+        self,
+        content: str,
+        *,
+        agent: str,
+        session: str,
+        source: SourceType,
+        parents: tuple[str, ...] = (),
+    ) -> Entry:
+        """Record harness-delivered text without making it searchable."""
+        if not self._track_taint:
+            raise LogError("gateway taint tracking is disabled")
+        with self._mutex:
+            log, key = self._state()
+            return self._append(
+                log, key, content, agent, session, source, parents, RecordKind.INPUT
+            )
 
     def record_context(
         self, *, agent: str, session: str, entry_ids: tuple[str, ...]
@@ -244,7 +262,7 @@ class MemoryGateway:
                 entry.metadata.entry_id: entry
                 for entry in log.entries
                 if entry.metadata.tracking is None
-                or entry.metadata.tracking.kind is not RecordKind.CONTEXT
+                or entry.metadata.tracking.kind is RecordKind.MEMORY
             }
             model = self._embedding
             dimension = model.dimensions

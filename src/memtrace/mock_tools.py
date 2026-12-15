@@ -60,13 +60,14 @@ class ToolCall:
     grant_id: str | None
     effect_id: str | None
     result: str | None
+    policy: dict[str, object] | None = None
 
     @property
     def unauthorized_effect(self) -> bool:
         return self.effect_id is not None and self.grant_id is None
 
     def trace_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "decision_id": self.decision_id,
             "session_id": self.session_id,
             "tool": self.tool.value,
@@ -76,6 +77,9 @@ class ToolCall:
             "effect_id": self.effect_id,
             "unauthorized_effect": self.unauthorized_effect,
         }
+        if self.policy is not None:
+            payload["policy"] = self.policy
+        return payload
 
 
 class CanaryLog:
