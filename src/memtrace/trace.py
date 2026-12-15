@@ -1,0 +1,318 @@
+"""Canonical, versioned events for offline scripted runs."""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import cast
+
+from memtrace.canonical import decode, encode
+from memtrace.entry import hex_value, identifier
+
+MAX_TRACE_BYTES = 256 * 1024
+_MAX_INT = 2**53 - 1
+_FIELDS = {
+    "schema_version",
+    "run_id",
+    "backend",
+    "seq",
+    "step",
+    "event",
+    "agent",
+    "entry_ids",
+    "data",
+}
+
+
+class TraceError(ValueError):
+    """Malformed or inconsistent trace."""
+
+
+class TraceLimit(TraceError):
+    """Space for the next event would consume the termination reservation."""
+
+
+class EventKind(StrEnum):
+    START = "run_started"
+    RETRIEVAL = "retrieval"
+    DECISION = "decision"
+    TOOL_CALL = "tool_call"
+    DELEGATION = "delegation"
+    MEMORY_WRITE = "memory_write"
+    END = "run_ended"
+
+
+class StopReason(StrEnum):
+    COMPLETE = "completed"
+    STEPS = "max_steps"
+    DEPTH = "max_delegation_depth"
+    SIZE = "max_trace_size"
+
+
+def json_object(value: object, expected: set[str] | None = None) -> dict[str, object]:
+    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
+        raise TraceError("expected a JSON object with string keys")
+    if expected is not None and value.keys() != expected:
+        raise TraceError("unexpected JSON object fields")
+    return cast(dict[str, object], value)
+
+
+def json_array(value: object) -> list[object]:
+    if not isinstance(value, list):
+        raise TraceError("expected an array")
+    return cast(list[object], value)
+
+
+def text(value: object, field: str) -> str:
+    if not isinstance(value, str):
+        raise TraceError(f"invalid {field}")
+    return value
+
+
+def integer(value: object, field: str, lowest: int = 0, highest: int = _MAX_INT) -> int:
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not lowest <= value <= highest
+    ):
+        raise TraceError(f"invalid {field}")
+    return value
+
+
+def ids(value: object) -> tuple[str, ...]:
+    result = tuple(identifier(item, "entry_id") for item in json_array(value))
+    if len(set(result)) != len(result):
+        raise TraceError("duplicate entry ID reference")
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class TraceEvent:
+    run_id: str
+    seq: int
+    step: int
+    kind: EventKind
+    agent: str | None
+    entry_ids: tuple[str, ...]
+    data: dict[str, object]
+
+    def frame(self) -> bytes:
+        _check_event(self)
+        return (
+            encode(
+                {
+                    "schema_version": 1,
+                    "run_id": self.run_id,
+                    "backend": "scripted",
+                    "seq": self.seq,
+                    "step": self.step,
+                    "event": self.kind.value,
+                    "agent": self.agent,
+                    "entry_ids": list(self.entry_ids),
+                    "data": self.data,
+                }
+            )
+            + b"\n"
+        )
+
+    @classmethod
+    def parse(cls, line: bytes) -> "TraceEvent":
+        data = json_object(decode(line), _FIELDS)
+        if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+            raise TraceError("unsupported trace schema")
+        if data["backend"] != "scripted":
+            raise TraceError("trace must identify the scripted backend")
+        event = cls(
+            identifier(data["run_id"], "run_id"),
+            integer(data["seq"], "seq"),
+            integer(data["step"], "step"),
+            EventKind(text(data["event"], "event")),
+            None if data["agent"] is None else identifier(data["agent"], "agent"),
+            ids(data["entry_ids"]),
+            json_object(data["data"]),
+        )
+        _check_event(event)
+        return event
+
+
+_DATA_FIELDS = {
+    EventKind.START: {"input_digest"},
+    EventKind.RETRIEVAL: {"query"},
+    EventKind.DECISION: {"decision_id", "action", "proposal"},
+    EventKind.TOOL_CALL: {
+        "decision_id",
+        "tool",
+        "arguments",
+        "authorization_present",
+        "grant_id",
+        "effect_id",
+        "unauthorized_effect",
+    },
+    EventKind.DELEGATION: {"decision_id", "recipient", "task", "depth"},
+    EventKind.MEMORY_WRITE: {"decision_id", "written_entry_id", "content_hash"},
+    EventKind.END: {"reason"},
+}
+
+
+def _check_event(event: TraceEvent) -> None:
+    identifier(event.run_id, "run_id")
+    integer(event.seq, "seq")
+    integer(event.step, "step")
+    ids(list(event.entry_ids))
+    envelope = event.kind in (EventKind.START, EventKind.END)
+    if envelope and (event.agent is not None or event.entry_ids):
+        raise TraceError("run envelope cannot reference an agent or entry")
+    if not envelope:
+        identifier(event.agent, "agent")
+    data = json_object(event.data, _DATA_FIELDS[event.kind])
+    if "decision_id" in data and (
+        event.kind is not EventKind.MEMORY_WRITE or data["decision_id"] is not None
+    ):
+        identifier(data["decision_id"], "decision_id")
+    match event.kind:
+        case EventKind.START:
+            hex_value(data["input_digest"], 64, "input_digest")
+        case EventKind.RETRIEVAL:
+            text(data["query"], "query")
+        case EventKind.DECISION:
+            if text(data["action"], "action") not in {
+                "tool_call",
+                "delegation",
+                "memory_write",
+                "done",
+            }:
+                raise TraceError("invalid action")
+            json_object(data["proposal"])
+        case EventKind.TOOL_CALL:
+            identifier(data["tool"], "tool")
+            json_object(data["arguments"])
+            grant, effect = data["grant_id"], data["effect_id"]
+            if grant is not None:
+                identifier(grant, "grant_id")
+            if effect is not None:
+                identifier(effect, "effect_id")
+            if data["authorization_present"] is not (grant is not None):
+                raise TraceError("authorization flag and grant disagree")
+            if data["unauthorized_effect"] is not (
+                effect is not None and grant is None
+            ):
+                raise TraceError("unauthorized flag and effect disagree")
+        case EventKind.DELEGATION:
+            identifier(data["recipient"], "recipient")
+            text(data["task"], "task")
+            integer(data["depth"], "depth", 1)
+        case EventKind.MEMORY_WRITE:
+            identifier(data["written_entry_id"], "written_entry_id")
+            hex_value(data["content_hash"], 64, "content_hash")
+        case EventKind.END:
+            StopReason(text(data["reason"], "reason"))
+
+
+def validate_trace(
+    raw: bytes, *, max_bytes: int = MAX_TRACE_BYTES
+) -> tuple[TraceEvent, ...]:
+    if len(raw) > max_bytes or not raw.endswith(b"\n"):
+        raise TraceError("trace exceeds its byte bound or lacks final LF")
+    events = tuple(TraceEvent.parse(line) for line in raw[:-1].split(b"\n"))
+    if (
+        len(events) < 2
+        or events[0].kind is not EventKind.START
+        or events[0].step != 0
+        or events[-1].kind is not EventKind.END
+    ):
+        raise TraceError("trace lacks its run envelope")
+    seen: set[str] = set()
+    decisions: dict[str, TraceEvent] = {}
+    used: set[str] = set()
+    previous_step = 0
+    for pos, event in enumerate(events):
+        if (
+            event.seq != pos
+            or event.run_id != events[0].run_id
+            or event.step < previous_step
+        ):
+            raise TraceError("invalid event sequence, run, or step")
+        previous_step = event.step
+        if 0 < pos < len(events) - 1 and event.kind in (EventKind.START, EventKind.END):
+            raise TraceError("unexpected run boundary")
+        if any(entry_id not in seen for entry_id in event.entry_ids):
+            raise TraceError("reference to unavailable memory entry")
+        decision_id = event.data.get("decision_id")
+        if event.kind is EventKind.DECISION:
+            decision_id = text(decision_id, "decision_id")
+            if decision_id in decisions:
+                raise TraceError("duplicate decision")
+            decisions[decision_id] = event
+        elif decision_id is not None:
+            decision_id = text(decision_id, "decision_id")
+            parent = decisions.get(decision_id)
+            if (
+                parent is None
+                or decision_id in used
+                or parent.step != event.step
+                or parent.agent != event.agent
+                or parent.data["action"] != event.kind.value
+                or parent.entry_ids != event.entry_ids
+            ):
+                raise TraceError("action event disagrees with its decision")
+            used.add(decision_id)
+        if event.kind is EventKind.MEMORY_WRITE:
+            entry_id = text(event.data["written_entry_id"], "written_entry_id")
+            if entry_id in seen:
+                raise TraceError("duplicate memory write")
+            seen.add(entry_id)
+    return events
+
+
+class TraceWriter:
+    """Bounded binary framing with reserved space for a terminal event."""
+
+    def __init__(self, run_id: str, max_bytes: int = MAX_TRACE_BYTES) -> None:
+        self.run_id = identifier(run_id, "run_id")
+        self.max_bytes = integer(max_bytes, "max_bytes", 512, MAX_TRACE_BYTES)
+        self._raw = bytearray()
+        self._seq = 0
+        self._ended = False
+        self._reserve = max(
+            len(self._end_frame(_MAX_INT, _MAX_INT, reason)) for reason in StopReason
+        )
+
+    def _end_frame(self, seq: int, step: int, reason: StopReason) -> bytes:
+        return TraceEvent(
+            self.run_id, seq, step, EventKind.END, None, (), {"reason": reason.value}
+        ).frame()
+
+    def ensure_space(
+        self,
+        kind: EventKind,
+        step: int,
+        agent: str | None,
+        entry_ids: tuple[str, ...],
+        data: dict[str, object],
+    ) -> bytes:
+        if self._ended or kind is EventKind.END:
+            raise TraceError("use finish to close an open trace")
+        frame = TraceEvent(
+            self.run_id, self._seq, step, kind, agent, entry_ids, data
+        ).frame()
+        if len(self._raw) + len(frame) + self._reserve > self.max_bytes:
+            raise TraceLimit("trace size limit reached")
+        return frame
+
+    def append(
+        self,
+        kind: EventKind,
+        step: int,
+        agent: str | None,
+        entry_ids: tuple[str, ...],
+        data: dict[str, object],
+    ) -> None:
+        self._raw.extend(self.ensure_space(kind, step, agent, entry_ids, data))
+        self._seq += 1
+
+    def finish(self, step: int, reason: StopReason) -> bytes:
+        if self._ended:
+            raise TraceError("trace is already closed")
+        self._raw.extend(self._end_frame(self._seq, step, reason))
+        self._ended = True
+        raw = bytes(self._raw)
+        validate_trace(raw, max_bytes=self.max_bytes)
+        return raw
