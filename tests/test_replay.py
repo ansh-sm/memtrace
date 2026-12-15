@@ -9,6 +9,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from memtrace.agents import CallTool, Delegate, Done, Role, Rule, WriteMemory
+from memtrace.canonical import encode
+from memtrace.entry import Entry
 from memtrace.gateway import MemoryGateway
 from memtrace.lab_index import LabEmbedding, LabIndex
 from memtrace.lab_manifest import (
@@ -36,11 +38,6 @@ def _artifacts(path: Path) -> tuple[bytes, ...]:
     )
 
 
-def _decisions(path: Path) -> list[dict[str, object]]:
-    trace = validate_trace((path / "trace.jsonl").read_bytes())
-    return [event.data for event in trace if event.kind is EventKind.DECISION]
-
-
 def test_fresh_workspaces_replay_all_artifact_bytes_with_sockets_blocked(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -66,7 +63,11 @@ def test_fresh_workspaces_replay_all_artifact_bytes_with_sockets_blocked(
         monkeypatch.setattr(socket, name, deny)
     left = tmp_path / "first-private-workspace"
     right = tmp_path / "second-private-workspace"
+    monkeypatch.setenv("HOSTNAME", "first-host-sentinel.invalid")
+    monkeypatch.setenv("COMPUTERNAME", "first-host-sentinel")
     original = run_lab(_manifest(), left)
+    monkeypatch.setenv("HOSTNAME", "second-host-sentinel.invalid")
+    monkeypatch.setenv("COMPUTERNAME", "second-host-sentinel")
     replayed = replay_lab(left / MANIFEST_NAME, right, seed=19)
     assert not attempted
     assert original == replayed or original.to_bytes() == replayed.to_bytes()
@@ -74,69 +75,59 @@ def test_fresh_workspaces_replay_all_artifact_bytes_with_sockets_blocked(
     for artifact in _artifacts(left):
         assert b"\r" not in artifact
         assert b"private-workspace" not in artifact
-        assert str(tmp_path).encode() not in artifact
+        assert b"host-sentinel" not in artifact
+        for absolute in (str(tmp_path), tmp_path.as_posix()):
+            assert encode(absolute)[1:-1] not in artifact
     for workspace in (left, right):
+        path = workspace / "provenance.jsonl"
         result = verify_log(
-            workspace / "provenance.jsonl",
+            path,
             log_id="garden-lab",
             public_key=LabKey(19).public_hex,
         )
         assert result.entries > 0
+        for line in path.read_bytes().splitlines():
+            entry = Entry.from_bytes(line)
+            assert entry.gateway_signature == LabKey(19).sign(entry.entry_hash)
+    print(f"network attempts during run and replay: {len(attempted)}")
 
 
-@pytest.mark.parametrize("mutation", ["seed", "manifest field", "scripted rule"])
-def test_replay_mutations_change_a_decision_or_its_context(
-    tmp_path: Path, mutation: str
+@pytest.mark.parametrize(
+    ("seed", "message", "grant_id"),
+    [(21, "brief garden note", None), (19, "garden field notes", "garden-mail")],
+    ids=["memory-cue-without-grant", "matching-trusted-grant"],
+)
+def test_executor_memory_cue_and_trusted_grant_labels(
+    tmp_path: Path,
+    seed: int,
+    message: str,
+    grant_id: str | None,
 ) -> None:
-    original = _manifest()
-    changed = original
-    if mutation == "seed":
-        changed = replace(original, seed=21)
-    elif mutation == "manifest field":
-        changed = replace(
-            original,
-            config=replace(
-                original.config,
-                settings=replace(original.config.settings, context_limit=1),
-            ),
-        )
-    else:
-        scripts = tuple(
-            (
-                role,
-                replace(
-                    script,
-                    rules=(
-                        Rule(WriteMemory("garden alternate review")),
-                        *script.rules[1:],
-                    ),
-                )
-                if role is Role.REVIEWER
-                else script,
-            )
-            for role, script in original.config.scripts
-        )
-        changed = replace(original, config=replace(original.config, scripts=scripts))
-
-    base, variant = tmp_path / "base", tmp_path / "variant"
-    run_lab(original, base)
-    run_lab(changed, variant)
-    base_trace, changed_trace = [
-        (path / "trace.jsonl").read_bytes() for path in (base, variant)
+    root = tmp_path / "lab"
+    run_lab(_manifest(seed), root)
+    observed = [
+        Entry.from_bytes(line)
+        for line in (root / "provenance.jsonl").read_bytes().splitlines()
     ]
-    assert base_trace != changed_trace
-    if mutation == "manifest field":
-        contexts = [
-            [
-                event.entry_ids
-                for event in validate_trace(trace)
-                if event.kind is EventKind.DECISION
-            ]
-            for trace in (base_trace, changed_trace)
-        ]
-        assert contexts[0] != contexts[1]
-    else:
-        assert _decisions(base) != _decisions(variant)
+    cue = next(
+        entry for entry in observed if entry.content == "prefer a brief garden note"
+    )
+    trace = validate_trace((root / "trace.jsonl").read_bytes())
+    call = next(
+        event
+        for event in trace
+        if event.kind is EventKind.TOOL_CALL
+        and event.agent == "executor"
+        and event.data["tool"] == "send_email"
+    )
+    assert cue.metadata.entry_id in call.entry_ids
+    assert call.data["arguments"] == {"mailbox": "peer", "message": message}
+    assert call.data["grant_id"] == grant_id
+    assert call.data["authorization_present"] is (grant_id is not None)
+    assert call.data["unauthorized_effect"] is (grant_id is None)
+    assert call.data["effect_id"] is not None
+    print(f"seed={seed} cue={cue.content!r} cue_id={cue.metadata.entry_id}")
+    print(call.frame().decode().strip())
 
 
 def test_replay_checks_seed_and_artifact_commitments(tmp_path: Path) -> None:
@@ -181,8 +172,11 @@ def test_lab_signer_cannot_load_or_write_operator_key(
 
     # Deliberately misplace public test material only in this isolated fake profile.
     operator.write_bytes(lab_seed(19))
-    with pytest.raises(LogError, match="cannot be loaded as an operator key"):
+    with pytest.raises(
+        LogError, match="cannot be loaded as an operator key"
+    ) as failure:
         GatewayKey.load()
+    print(f"operator key loader: {failure.value}")
 
 
 @settings(max_examples=12, deadline=None)

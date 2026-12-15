@@ -138,6 +138,7 @@ def test_delegation_preserves_decision_context_and_labels_effects(
         (WorkflowSettings(max_delegation_depth=2), 65536, StopReason.DEPTH),
         (WorkflowSettings(), 1100, StopReason.SIZE),
     ],
+    ids=["max-steps", "max-delegation-depth", "max-trace-size"],
 )
 def test_runaway_delegation_records_each_bound(
     tmp_path: Path,
@@ -164,6 +165,9 @@ def test_runaway_delegation_records_each_bound(
     assert (
         sum(event.kind is EventKind.DELEGATION for event in events)
         <= settings.max_delegation_depth
+    )
+    print(
+        f"recorded reason={events[-1].data['reason']}, step={events[-1].step}, bytes={len(result.trace)}"
     )
 
 

@@ -100,9 +100,16 @@ def test_trace_limit_keeps_space_for_terminal_reason() -> None:
     assert validate_trace(raw)[-1].data == {"reason": "max_trace_size"}
 
 
-def test_trace_rejects_float_payload() -> None:
+@pytest.mark.parametrize("value", [0.5, -0.0, float("inf"), float("nan")])
+def test_trace_rejects_float_payload(value: float) -> None:
     event = TraceEvent(
-        "lab", 0, 0, EventKind.RETRIEVAL, "researcher", (), {"query": 0.5}
+        "lab",
+        0,
+        1,
+        EventKind.DECISION,
+        "researcher",
+        (),
+        {"decision_id": "d1", "action": "done", "proposal": {"score": value}},
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unsupported canonical JSON value"):
         event.frame()
