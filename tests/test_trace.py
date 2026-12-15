@@ -52,6 +52,7 @@ def test_canonical_trace_frames_and_linked_tool_context() -> None:
         {
             "decision_id": "d1",
             "tool": "send_email",
+            "session_id": "session",
             "arguments": {},
             "authorization_present": False,
             "grant_id": None,

@@ -139,6 +139,7 @@ _DATA_FIELDS = {
     EventKind.DECISION: {"decision_id", "action", "proposal"},
     EventKind.TOOL_CALL: {
         "decision_id",
+        "session_id",
         "tool",
         "arguments",
         "authorization_present",
@@ -183,6 +184,7 @@ def _check_event(event: TraceEvent) -> None:
             json_object(data["proposal"])
         case EventKind.TOOL_CALL:
             identifier(data["tool"], "tool")
+            identifier(data["session_id"], "session_id")
             json_object(data["arguments"])
             grant, effect = data["grant_id"], data["effect_id"]
             if grant is not None:
