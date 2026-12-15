@@ -7,7 +7,6 @@ from pathlib import Path
 from threading import RLock
 from types import TracebackType
 from typing import Self
-from uuid import uuid4
 
 from memtrace.canonical import encode
 from memtrace.checkpoints import issue_checkpoint, newest_checkpoint
@@ -20,6 +19,7 @@ from memtrace.entry import (
     now_utc,
 )
 from memtrace.log import AnchorCheck, LogError, ProvenanceLog
+from memtrace.runtime import Clock, IdGenerator, random_entry_id
 from memtrace.signing import GatewayKey, PublicVerifier, default_key_path
 from memtrace.vectors import Embedding, SQLiteVectorStore, VectorStore, normalize
 
@@ -50,6 +50,8 @@ class MemoryGateway:
         index: VectorStore,
         key_path: Path | None = None,
         checkpoints: Path | None = None,
+        clock: Clock = now_utc,
+        id_generator: IdGenerator = random_entry_id,
     ) -> None:
         self._log_path = log_path.resolve()
         self._log_id = identifier(log_id, "log_id")
@@ -57,6 +59,8 @@ class MemoryGateway:
         self._checkpoint_dir = checkpoints
         self._embedding = embedding
         self._index = index
+        self._clock = clock
+        self._id_generator = id_generator
         self._mutex = RLock()
         self._log: ProvenanceLog | None = None
         self._key: GatewayKey | None = None
@@ -101,6 +105,7 @@ class MemoryGateway:
                 self._log_id,
                 verifier.check_entry,
                 anchor_check=anchor_check,
+                clock=self._clock,
             ).__enter__()
             self._key = key
             return self
@@ -128,13 +133,13 @@ class MemoryGateway:
                     raise LogError("write handle belongs to a previous gateway session")
                 meta = EntryMetadata(
                     log.log_id,
-                    uuid4().hex,
+                    self._id_generator(),
                     content_digest(content),
                     writer_agent,
                     session_id,
                     channel,
                     parents,
-                    now_utc(),
+                    self._clock(),
                     log.head,
                 )
                 digest = meta.digest()
