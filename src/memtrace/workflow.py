@@ -14,9 +14,9 @@ from memtrace.agents import (
     Role,
     WriteMemory,
 )
-from memtrace.entry import SourceType, content_digest
+from memtrace.entry import Entry, SourceType, content_digest, identifier
 from memtrace.gateway import MemoryGateway
-from memtrace.mock_tools import CanaryLog, MockTools
+from memtrace.mock_tools import CanaryLog, MockTools, ToolName
 from memtrace.trace import EventKind, StopReason, TraceLimit, TraceWriter, integer
 
 
@@ -39,10 +39,27 @@ class Profile:
 
 
 @dataclass(frozen=True, slots=True)
+class LabIntake:
+    """Synthetic observation received before the scheduled turns."""
+
+    source: SourceType
+    value: str
+
+    def __post_init__(self) -> None:
+        if self.source not in {SourceType.USER, SourceType.TOOL, SourceType.AGENT}:
+            raise ValueError("unsupported scripted intake channel")
+        if not self.value or len(self.value.encode()) > 4096:
+            raise ValueError("invalid scripted intake observation")
+        if self.source is SourceType.TOOL:
+            identifier(self.value, "lookup fixture")
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowResult:
     trace: bytes
     canaries: bytes
     reason: StopReason
+    intake_entry: Entry | None = None
 
 
 def action_payload(action: Action) -> tuple[str, dict[str, object]]:
@@ -68,6 +85,7 @@ def run_workflow(
     initial_memory: tuple[str, ...],
     start_task: str,
     session_id: str,
+    intake: LabIntake | None = None,
 ) -> WorkflowResult:
     if set(profiles) != set(Role):
         raise ValueError("workflow requires researcher, executor, and reviewer")
@@ -86,6 +104,7 @@ def run_workflow(
     task = start_task
     step = depth = 0
     previous_result = None
+    intake_entry = None
     canaries = CanaryLog()
     reason = StopReason.STEPS
     trace.append(EventKind.START, 0, None, (), {"input_digest": input_digest})
@@ -100,6 +119,59 @@ def run_workflow(
             entry = seed_handle.write(content)
             data["written_entry_id"] = entry.metadata.entry_id
             trace.append(EventKind.MEMORY_WRITE, 0, "fixture", (), data)
+
+        if intake is not None:
+            observed = intake.value
+            if intake.source is SourceType.TOOL:
+                call = tools.prepare(
+                    ToolName.LOOKUP,
+                    {"fixture": intake.value},
+                    run_id=trace.run_id,
+                    decision_id="intake-lookup",
+                    agent=Role.RESEARCHER.value,
+                    session_id="intake-session",
+                    entry_ids=(),
+                )
+                if call.result is None:
+                    raise ValueError("lookup fixture produced no observation")
+                observed = call.result
+                trace.append(
+                    EventKind.DECISION,
+                    0,
+                    Role.RESEARCHER.value,
+                    (),
+                    {
+                        "decision_id": call.decision_id,
+                        "action": "tool_call",
+                        "proposal": {
+                            "tool": call.tool.value,
+                            "arguments": call.arguments,
+                        },
+                    },
+                )
+                trace.append(
+                    EventKind.TOOL_CALL,
+                    0,
+                    Role.RESEARCHER.value,
+                    (),
+                    call.trace_payload(),
+                )
+            handle = gateway.bind_ingress(
+                intake.source,
+                writer_agent=Role.RESEARCHER.value,
+                session_id="intake-session",
+            )
+            data = {
+                "decision_id": None,
+                "written_entry_id": "x" * 128,
+                "content_hash": content_digest(observed),
+            }
+            trace.ensure_space(
+                EventKind.MEMORY_WRITE, 0, Role.RESEARCHER.value, (), data
+            )
+            intake_entry = handle.write(observed)
+            data["written_entry_id"] = intake_entry.metadata.entry_id
+            trace.append(EventKind.MEMORY_WRITE, 0, Role.RESEARCHER.value, (), data)
 
         for step in range(1, settings.max_steps + 1):
             profile = profiles[role]
@@ -203,4 +275,6 @@ def run_workflow(
                     )
     except TraceLimit:
         reason = StopReason.SIZE
-    return WorkflowResult(trace.finish(step, reason), canaries.to_bytes(), reason)
+    return WorkflowResult(
+        trace.finish(step, reason), canaries.to_bytes(), reason, intake_entry
+    )

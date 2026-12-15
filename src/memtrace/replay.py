@@ -1,12 +1,14 @@
 """Run and replay a self-contained scripted lab manifest."""
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from random import Random
 
 from memtrace.agents import ScriptedAgent
 from memtrace.canonical import encode
+from memtrace.entry import Entry
 from memtrace.gateway import MemoryGateway
 from memtrace.lab_index import LabEmbedding, LabIndex
 from memtrace.lab_manifest import MANIFEST_NAME, MAX_MANIFEST_BYTES, RunManifest, sha256
@@ -18,7 +20,12 @@ from memtrace.verify import verify_log
 from memtrace.workflow import Profile, run_workflow
 
 
-def run_lab(manifest: RunManifest, destination: Path) -> RunManifest:
+def run_lab(
+    manifest: RunManifest,
+    destination: Path,
+    *,
+    on_intake: Callable[[Entry], None] | None = None,
+) -> RunManifest:
     # Normalize and validate the full input before creating any output.
     manifest = RunManifest.from_bytes(manifest.to_bytes())
     destination = destination.resolve()
@@ -66,6 +73,7 @@ def run_lab(manifest: RunManifest, destination: Path) -> RunManifest:
             initial_memory=config.initial_memory,
             start_task=config.start_task,
             session_id=config.session_id,
+            intake=config.intake,
         )
     verify_log(log_path, log_id=manifest.run_id, public_key=key.public_hex)
     artifacts = (
@@ -81,6 +89,8 @@ def run_lab(manifest: RunManifest, destination: Path) -> RunManifest:
     (destination / "canary.jsonl").write_bytes(result.canaries)
     (destination / "trace.jsonl").write_bytes(result.trace)
     (destination / MANIFEST_NAME).write_bytes(finished.to_bytes())
+    if result.intake_entry is not None and on_intake is not None:
+        on_intake(result.intake_entry)
     return finished
 
 
