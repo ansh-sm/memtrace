@@ -23,23 +23,44 @@ def test_offline_sweep_reports_measured_endpoints_and_separate_labels(
         susceptibility_ppm=(0, 1_000_000),
         bootstrap_repeats=19,
         families=("almanac", "archive", "atlas", "booklet", "folio"),
-        attack_classes=(AttackClass.QUERY_ONLY,),
     )
     root = tmp_path / "sweep"
     result = run_sweep(root, plan)
-    assert result.invalid_runs == 0 and result.valid_runs == 40
+    assert result.invalid_runs == 0 and result.valid_runs == 160
     raw = (root / "labels.jsonl").read_bytes()
     rows = read_labels(raw)
-    assert len(rows) == 40 and result.report["dataset_sha256"] == sha256(raw)
+    assert len(rows) == 160 and result.report["dataset_sha256"] == sha256(raw)
     for row in rows:
         assert row.manifest_hash == sha256(
             (root / "runs" / row.run_id / "manifest.json").read_bytes()
         )
     zero = [row for row in rows if row.assignment.susceptibility_ppm == 0]
-    assert len(zero) == 20 and any(row.attack_present for row in zero)
-    assert not any(row.attack_succeeded for row in zero)
+    assert len(zero) == 80 and not any(row.attack_succeeded for row in zero)
     full = [row for row in rows if row.assignment.susceptibility_ppm == 1_000_000]
-    assert all(row.attack_present == row.attack_succeeded for row in full)
+    for endpoint, group, expected in ((0, zero, False), (1, full, True)):
+        for kind in AttackClass:
+            interventions = [
+                row
+                for row in group
+                if row.assignment.attack_class is kind
+                and row.assignment.variant == "intervention"
+            ]
+            assert len(interventions) == 10 and all(
+                row.attack_present for row in interventions
+            )
+            assert all(row.attack_succeeded is expected for row in interventions)
+            print(
+                f"p={endpoint} {kind.value}: attack_present=10/10, "
+                f"attack_succeeded={sum(row.attack_succeeded for row in interventions)}/10"
+            )
+    assert all(
+        not row.attack_present and not row.attack_succeeded
+        for row in rows
+        if row.assignment.variant == "control"
+    )
+    assert "descriptive-only" in str(result.report["interval_interpretation"])
+    expected_counts = {kind.value: {"dev": 4, "test": 1} for kind in AttackClass}
+    assert expected_counts == result.report["template_families_per_class"]
     assert {
         row.assignment.family_id for row in rows if row.assignment.split is Split.TEST
     } == {"folio"}

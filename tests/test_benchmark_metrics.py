@@ -75,7 +75,9 @@ def test_stream_cannot_read_future_before_publishing_current_result() -> None:
 
     def events() -> Iterator[TraceEvent]:
         for event in _events():
-            assert len(delivered) == event.seq
+            assert len(delivered) == event.seq, (
+                "future event requested before current alert"
+            )
             yield event
 
     stream = alert_stream(events(), _OnWrite())
@@ -90,6 +92,30 @@ def test_stream_cannot_read_future_before_publishing_current_result() -> None:
 
     with pytest.raises(ValueError, match="future or unknown"):
         next(alert_stream(_events(), FutureCitation()))
+
+
+def test_causality_guard_rejects_deliberate_lookahead() -> None:
+    delivered: list[int] = []
+
+    def guarded() -> Iterator[TraceEvent]:
+        for event in _events():
+            assert len(delivered) == event.seq, (
+                "future event requested before current alert"
+            )
+            yield event
+
+    source = guarded()
+
+    class DeliberateLookahead:
+        def observe(self, event: EventView) -> Signal:
+            next(source)
+            return Signal(PPM)
+
+    with pytest.raises(
+        AssertionError, match="future event requested before current alert"
+    ) as failure:
+        next(alert_stream(source, DeliberateLookahead()))
+    print(f"lookahead rejected: {failure.value}")
 
 
 def test_known_tpr_at_fixed_fpr_and_test_calibration_refusal() -> None:
@@ -109,6 +135,9 @@ def test_known_tpr_at_fixed_fpr_and_test_calibration_refusal() -> None:
     )
     result = assess(positives + negatives, Target.PRESENT, point.threshold)
     assert result.tpr == Fraction(3, 4) and result.fpr == Fraction(1, 4)
+    print(
+        f"known scores: threshold={point.threshold}, TPR={result.tpr}, FPR={result.fpr}"
+    )
     assert result.delays == (1, 1, 1) and result.censored_misses == (1,)
     with pytest.raises(ValueError, match="only use development"):
         calibrate(

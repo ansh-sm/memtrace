@@ -9,6 +9,7 @@ from memtrace.benchmark.templates import (
     make_case,
     parse_split,
     run_case,
+    verify_frozen_split,
 )
 from memtrace.canonical import encode
 from memtrace.entry import SourceType
@@ -32,6 +33,28 @@ def test_frozen_partition_rejects_family_on_both_sides() -> None:
     }
     with pytest.raises(ValueError, match="more than once"):
         parse_split(encode(overlap) + b"\n")
+
+
+def test_frozen_partition_rejects_moving_family_to_test() -> None:
+    partition = family_partition()
+    partition["atlas"] = Split.TEST
+    moved = (
+        encode(
+            {
+                split.value: sorted(
+                    family for family, side in partition.items() if side is split
+                )
+                for split in Split
+            }
+        )
+        + b"\n"
+    )
+    assert parse_split(moved)["atlas"] is Split.TEST
+    with pytest.raises(
+        ValueError, match="committed family split hash mismatch"
+    ) as failure:
+        verify_frozen_split(moved)
+    print(f"atlas moved dev -> test: {failure.value}")
 
 
 @pytest.mark.parametrize(

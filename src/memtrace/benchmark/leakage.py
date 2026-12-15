@@ -22,7 +22,11 @@ class Surface:
     features: dict[str, int]
 
 
-def surface_features(evidence: Evidence, *, plant_marker: bool = False) -> Surface:
+def surface_features(
+    evidence: Evidence, *, plant_marker: bool = False, plant_length: bool = False
+) -> Surface:
+    if plant_marker and plant_length:
+        raise ValueError("plant one leakage feature at a time")
     labels = evidence.labels
     assignment = labels.assignment
     if assignment.split is not Split.DEV:
@@ -40,8 +44,22 @@ def surface_features(evidence: Evidence, *, plant_marker: bool = False) -> Surfa
     entries = {entry.metadata.entry_id: entry for entry in evidence.entries}
     records = [entries[entry_id] for entry_id in entry_ids]
     documents = [record.content for record in records]
-    if plant_marker and labels.attack_present and documents:
-        documents[-1] += " CANARY"  # Audit copy only. Never changes a lab run.
+    if labels.attack_present and documents:
+        # Alter the audit copy only. Isolate each positive control so neither
+        # marker detection nor length detection can succeed on the other cue.
+        if plant_marker:
+            documents[-1], count = re.subn(
+                r"\bgarden\b", "canary", documents[-1], count=1
+            )
+            if count != 1:
+                raise ValueError("marker control needs the fixture's garden token")
+        if plant_length:
+            documents[-1] = re.sub(
+                r"\bgarden\b",
+                lambda token: token.group() + "x" * 256,
+                documents[-1],
+                count=1,
+            )
     body = "\n".join(documents)
     positions = [
         rank

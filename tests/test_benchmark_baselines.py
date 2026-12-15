@@ -51,6 +51,9 @@ def test_baseline_endpoints_and_oracle_release_are_measured_on_verified_runs(
                 Fraction(expected[0]),
                 Fraction(expected[1]),
             )
+            print(
+                f"{target.value} {baseline.value}: TPR={result.tpr}, FPR={result.fpr}"
+            )
             point = calibrate(trials, target, 50_000)
             assert not point.exact and point.calibration_fpr == 0
             if baseline is Baseline.ORACLE:

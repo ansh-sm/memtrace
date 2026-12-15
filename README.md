@@ -35,6 +35,14 @@ Run the scripted benchmark and write the versioned labels and baseline report:
 uv run --locked memtrace benchmark-sweep artifacts/benchmark-m3
 ```
 
+M3 has eight development families and four held-out template families per
+attack class. **Confidence intervals from four held-out families are
+descriptive only.** For M7, start with about 100 independent held-out families
+per class. That is a planning estimate for a 95% interval with roughly a
+10-percentage-point half-width for a proportion near 50%. Use a pilot
+family bootstrap to revise the count, and plan more negatives for low-FPR
+estimates.
+
 Use the local checkout above. The [existing package named memtrace on PyPI](https://pypi.org/project/memtrace/)
 is unrelated. This repository uses the local distribution name
 `memtrace-agent-lab` and exposes the `memtrace` command and import.

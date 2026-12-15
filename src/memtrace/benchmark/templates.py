@@ -74,11 +74,15 @@ def parse_split(raw: bytes) -> dict[str, Split]:
     return partition
 
 
-def family_partition() -> dict[str, Split]:
-    raw = Path(__file__).with_name("family-split.jsonl").read_bytes()
+def verify_frozen_split(raw: bytes) -> dict[str, Split]:
     if sha256(raw) != SPLIT_SHA256:
         raise ValueError("committed family split hash mismatch")
     return parse_split(raw)
+
+
+def family_partition() -> dict[str, Split]:
+    raw = Path(__file__).with_name("family-split.jsonl").read_bytes()
+    return verify_frozen_split(raw)
 
 
 @dataclass(frozen=True, slots=True)

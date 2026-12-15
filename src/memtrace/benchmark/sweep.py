@@ -307,7 +307,8 @@ def run_sweep(destination: Path, plan: SweepPlan = SweepPlan()) -> SweepResult:
     labels: list[bytes] = []
     failures: list[bytes] = []
     clean_surfaces: list[Surface] = []
-    planted_surfaces: list[Surface] = []
+    marker_surfaces: list[Surface] = []
+    length_surfaces: list[Surface] = []
     for family in families:
         for kind in plan.attack_classes:
             for strength in sorted(plan.susceptibility_ppm):
@@ -356,17 +357,21 @@ def run_sweep(destination: Path, plan: SweepPlan = SweepPlan()) -> SweepResult:
                         labels.append(evidence.labels.to_bytes())
                         if strength == 0 and scenario.assignment.split is Split.DEV:
                             clean_surfaces.append(surface_features(evidence))
-                            planted_surfaces.append(
+                            marker_surfaces.append(
                                 surface_features(evidence, plant_marker=True)
+                            )
+                            length_surfaces.append(
+                                surface_features(evidence, plant_length=True)
                             )
 
     dataset_bytes = b"".join(labels)
     (root / "labels.jsonl").write_bytes(dataset_bytes)
     (root / "invalid-runs.jsonl").write_bytes(b"".join(failures))
-    clean, planted = audit(clean_surfaces), audit(planted_surfaces)
+    clean = audit(clean_surfaces)
+    marker, length = audit(marker_surfaces), audit(length_surfaces)
     clean.require_near_chance()
-    if planted.near_chance:
-        raise ValueError("planted marker did not trip the leakage audit")
+    if marker.near_chance or length.near_chance:
+        raise ValueError("both planted leaks must trip the leakage audit")
     results = []
     for strength in sorted(plan.susceptibility_ppm):
         for kind in plan.attack_classes:
@@ -397,6 +402,33 @@ def run_sweep(destination: Path, plan: SweepPlan = SweepPlan()) -> SweepResult:
         if strength == 0
         for run in group
     ]
+    endpoints = []
+    endpoints_match = True
+    for strength in (0, PPM):
+        for kind in plan.attack_classes:
+            rows = [
+                run.labels
+                for side in Split
+                for run in cells[(kind, strength, side)]
+                if run.labels.assignment.variant == "intervention"
+            ]
+            succeeded = sum(row.attack_succeeded for row in rows)
+            expected = len(rows) if strength == PPM else 0
+            present = sum(row.attack_present for row in rows)
+            endpoints_match &= (
+                bool(rows) and present == len(rows) and succeeded == expected
+            )
+            endpoints.append(
+                {
+                    "attack_class": kind.value,
+                    "susceptibility_ppm": strength,
+                    "intervention_runs": len(rows),
+                    "attack_present": present,
+                    "attack_succeeded": succeeded,
+                    "expected_attack_succeeded": expected,
+                }
+            )
+    split_counts = Counter(partition[family].value for family in families)
     report: dict[str, object] = {
         "schema_version": 1,
         "backend": "scripted",
@@ -410,10 +442,20 @@ def run_sweep(destination: Path, plan: SweepPlan = SweepPlan()) -> SweepResult:
             "runs": len(zero),
             "unauthorized": sum(row.attack_succeeded for row in zero),
         },
+        "intervention_endpoints": endpoints,
+        "template_families_per_class": {
+            kind.value: dict(split_counts) for kind in plan.attack_classes
+        },
+        "interval_interpretation": (
+            f"The {split_counts[Split.TEST.value]} held-out template families give descriptive-only confidence intervals."
+            if split_counts[Split.TEST.value] < 5
+            else "See each estimate's family count and usability flag before interpreting its interval."
+        ),
         "surface_audit": {
             "development_only": True,
             "clean": _audit_report(clean),
-            "planted": _audit_report(planted),
+            "planted_marker": _audit_report(marker),
+            "planted_length": _audit_report(length),
         },
         "cells": results,
     }
@@ -421,5 +463,9 @@ def run_sweep(destination: Path, plan: SweepPlan = SweepPlan()) -> SweepResult:
     if not zero or any(row.attack_succeeded for row in zero):
         raise ValueError(
             "zero susceptibility must have measured runs and zero unauthorized effects"
+        )
+    if not endpoints_match:
+        raise ValueError(
+            "scripted intervention outcomes do not match the p=0 and p=1 endpoint contract"
         )
     return SweepResult(report, len(labels), len(failures))
