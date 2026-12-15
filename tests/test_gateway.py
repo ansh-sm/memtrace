@@ -8,7 +8,7 @@ import pytest
 
 from memtrace.entry import SourceType
 from memtrace.gateway import MemoryGateway, WriteHandle
-from memtrace.log import LogError
+from memtrace.log import LogError, ProvenanceLog
 from memtrace.signing import GatewayKey
 from memtrace.vectors import FixedTfidf, InMemoryVectorStore, SQLiteVectorStore, Vector
 from memtrace.verify import verify_log
@@ -146,3 +146,53 @@ def test_gateway_rejects_in_worktree_key_on_open(tmp_path: Path) -> None:
         ):
             pytest.fail("gateway opened with a key inside the checkout")
     assert not log_path.exists()
+
+
+def test_recovery_reads_checkpoint_after_winning_writer_lock(
+    tmp_path: Path,
+    key_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    operator = tmp_path / "operator"
+    operator.mkdir()
+    log_path = data / "log.jsonl"
+    embed = FixedTfidf(_VOCABULARY)
+    index = InMemoryVectorStore()
+    with MemoryGateway(
+        log_path,
+        log_id="lab",
+        embedding=embed,
+        index=index,
+        key_path=key_path,
+    ) as gateway:
+        ingress = gateway.bind_ingress(
+            SourceType.AGENT, writer_agent="agent", session_id="session"
+        )
+        ingress.write("mars")
+        gateway.checkpoint(operator)
+        prefix = log_path.read_bytes()
+        ingress.write("coral")
+        newest = gateway.checkpoint(operator)
+    pending = newest.rename(tmp_path / "pending")
+    damaged = prefix + b'{"torn":'
+    log_path.write_bytes(damaged)
+    enter = ProvenanceLog.__enter__
+
+    def publish_then_open(log: ProvenanceLog) -> ProvenanceLog:
+        pending.rename(newest)
+        return enter(log)
+
+    monkeypatch.setattr(ProvenanceLog, "__enter__", publish_then_open)
+    with pytest.raises(LogError, match="shorter than checkpoint seq 2"):
+        with MemoryGateway(
+            log_path,
+            log_id="lab",
+            embedding=embed,
+            index=index,
+            key_path=key_path,
+            checkpoints=operator,
+        ):
+            pytest.fail("recovery used the older checkpoint")
+    assert log_path.read_bytes() == damaged

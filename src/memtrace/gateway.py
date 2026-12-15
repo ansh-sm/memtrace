@@ -85,11 +85,17 @@ class MemoryGateway:
             key = GatewayKey.load(self._key_path)
             verifier = PublicVerifier(key.public_hex)
             anchor_check: AnchorCheck | None = None
-            if self._checkpoint_dir is not None:
-                checkpoint = newest_checkpoint(
-                    self._checkpoint_dir, self._log_path, self._log_id, verifier
-                )
-                anchor_check = checkpoint.require_prefix
+            checkpoint_dir = self._checkpoint_dir
+            if checkpoint_dir is not None:
+
+                def check_latest(entries: tuple[Entry, ...]) -> None:
+                    # This callback runs while the log holds its writer lock.
+                    anchor = newest_checkpoint(
+                        checkpoint_dir, self._log_path, self._log_id, verifier
+                    )
+                    anchor.require_prefix(entries)
+
+                anchor_check = check_latest
             self._log = ProvenanceLog(
                 self._log_path,
                 self._log_id,
