@@ -1,5 +1,6 @@
 """Gateway-owned Ed25519 keys and public verification."""
 
+import hashlib
 import os
 import stat
 import subprocess
@@ -13,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from memtrace.canonical import encode
 from memtrace.entry import Entry, hex_value
 from memtrace.log import LogError, sync_parent
 
@@ -57,6 +59,13 @@ if (-not $acl.AreAccessRulesProtected) {
     exit 1
 }
 """
+_LAB_SEED_PREFIX = b"memtrace-lab-v1\0"
+
+
+def lab_seed(seed: int) -> bytes:
+    """Public deterministic test material with a marker reserved from operator keys."""
+    digest = hashlib.sha256(b"memtrace:public-lab-signing:v1\0" + encode(seed)).digest()
+    return _LAB_SEED_PREFIX + digest[: 32 - len(_LAB_SEED_PREFIX)]
 
 
 def default_key_path() -> Path:
@@ -134,6 +143,8 @@ class PublicVerifier:
 
 class GatewayKey:
     def __init__(self, private_key: Ed25519PrivateKey) -> None:
+        if private_key.private_bytes_raw().startswith(_LAB_SEED_PREFIX):
+            raise LogError("lab signing material cannot be loaded as an operator key")
         self._key = private_key
 
     @classmethod
@@ -146,6 +157,7 @@ class GatewayKey:
         else:
             _check_access(target.parent, initialize=True)
         private_key = Ed25519PrivateKey.generate()
+        key = cls(private_key)
         # Exclusive creation protects an existing identity from replacement.
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         if sys.platform == "win32":
@@ -157,7 +169,7 @@ class GatewayKey:
             stream.flush()
             os.fsync(stream.fileno())
         sync_parent(target)
-        return cls(private_key)
+        return key
 
     @classmethod
     def load(cls, path: Path | None = None) -> Self:
@@ -171,6 +183,20 @@ class GatewayKey:
         if len(raw) != 32:
             raise LogError("gateway key file must contain one Ed25519 seed")
         return cls(Ed25519PrivateKey.from_private_bytes(raw))
+
+    @property
+    def public_hex(self) -> str:
+        return self._key.public_key().public_bytes_raw().hex()
+
+    def sign(self, digest: str) -> str:
+        return self._key.sign(bytes.fromhex(hex_value(digest, 64, "digest"))).hex()
+
+
+class LabKey:
+    """Public-derived in-memory signer. Has no operator storage interface."""
+
+    def __init__(self, seed: int) -> None:
+        self._key = Ed25519PrivateKey.from_private_bytes(lab_seed(seed))
 
     @property
     def public_hex(self) -> str:

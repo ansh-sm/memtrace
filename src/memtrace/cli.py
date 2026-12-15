@@ -2,6 +2,9 @@ import argparse
 import sys
 from pathlib import Path
 
+from memtrace.lab_manifest import RunManifest, demo_config
+from memtrace.replay import replay_lab, run_lab
+from memtrace.signing import LabKey
 from memtrace.verify import verify_log
 
 
@@ -20,9 +23,42 @@ def main() -> int:
     verify.add_argument(
         "--checkpoints", type=Path, help="operator-retained checkpoint directory"
     )
+    lab = commands.add_parser("lab-run", help="run the offline scripted lab")
+    lab.add_argument("output", type=Path, help="new workspace directory")
+    lab.add_argument("--seed", type=int, default=19)
+    lab.add_argument("--revision", help="Git revision of the source used for this run")
+    lab.add_argument(
+        "--clean-source", action="store_true", help="record a clean source checkout"
+    )
+    replay = commands.add_parser("lab-replay", help="reproduce a scripted lab manifest")
+    replay.add_argument("manifest", type=Path)
+    replay.add_argument("output", type=Path, help="new workspace directory")
+    replay.add_argument("--seed", type=int, help="require the recorded seed to match")
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
+        return 0
+
+    if args.command in {"lab-run", "lab-replay"}:
+        try:
+            if args.command == "lab-run":
+                manifest = run_lab(
+                    RunManifest(
+                        "garden-lab",
+                        args.seed,
+                        demo_config(),
+                        args.revision,
+                        not args.clean_source,
+                    ),
+                    args.output,
+                )
+            else:
+                manifest = replay_lab(args.manifest, args.output, seed=args.seed)
+        except (OSError, ValueError) as exc:
+            print(f"Lab failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"Scripted run {manifest.run_id}: {manifest.reason}")
+        print(f"Lab-only verification key: {LabKey(manifest.seed).public_hex}")
         return 0
 
     try:
