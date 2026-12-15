@@ -9,7 +9,7 @@ from random import Random
 from time import perf_counter_ns
 
 from memtrace.benchmark.labels import AttackClass, Evidence, LabelRow
-from memtrace.benchmark.stream import PPM, Alert, Detector, alert_stream
+from memtrace.benchmark.stream import PPM, Alert, Detector, OracleRelease, alert_stream
 from memtrace.trace import EventKind, TraceEvent, integer
 
 
@@ -291,6 +291,7 @@ def timed_stream(
     *,
     reverse: bool = False,
     clock: Callable[[], int] = perf_counter_ns,
+    oracle: OracleRelease | None = None,
 ) -> tuple[tuple[Alert, ...], Latency]:
     def reference() -> int:
         start = clock()
@@ -300,7 +301,7 @@ def timed_stream(
 
     def scored() -> tuple[tuple[Alert, ...], int]:
         start = clock()
-        alerts = tuple(alert_stream(events, detector))
+        alerts = tuple(alert_stream(events, detector, oracle=oracle))
         return alerts, clock() - start
 
     if reverse:
