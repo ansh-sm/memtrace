@@ -3,9 +3,10 @@
 memtrace is a local research project for tracing the origins of shared agent
 memory and testing whether that memory can cause unauthorized mock actions.
 
-M3 adds a labeled, fully offline scripted benchmark over the memory gateway
-and replay lab. Live model evaluation and policy enforcement remain future
-milestones.
+M4 adds signed gateway taint and tool-side enforcement to the offline scripted
+benchmark. In the held-out run, enforcement blocked every unauthorized mock
+effect and every authorized benign effect. The results measure the scripted
+mechanism and its utility cost. [M4 evaluation](docs/evaluation/m4-policy.md)
 
 ## Run locally
 
@@ -56,4 +57,5 @@ is unrelated. This repository uses the local distribution name
 - [Attack abstractions and measurement boundaries](docs/design/attack-model.md)
 - [Agent and embedding backends](docs/design/agent-and-embedding-backends.md)
 - [Benchmark schema](docs/design/benchmark-schema.md) and [run manifest](docs/design/run-manifest.md)
+- [Gateway taint and tool policy](docs/design/taint-and-policy.md)
 - [Milestones](docs/design/milestones.md)

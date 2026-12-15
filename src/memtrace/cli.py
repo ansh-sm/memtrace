@@ -2,6 +2,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from memtrace.benchmark.labels import Split
+from memtrace.benchmark.policy_eval import POLICY_PATH, run_policy_eval
 from memtrace.benchmark.sweep import SweepPlan, run_sweep
 from memtrace.lab_manifest import RunManifest, demo_config
 from memtrace.replay import replay_lab, run_lab
@@ -47,9 +49,47 @@ def main() -> int:
     benchmark.add_argument(
         "--clean-source", action="store_true", help="record a clean source checkout"
     )
+    policy_eval = commands.add_parser(
+        "policy-eval", help="measure scripted policy and utility"
+    )
+    policy_eval.add_argument("output", type=Path)
+    policy_eval.add_argument("--revision", required=True)
+    policy_eval.add_argument(
+        "--final",
+        type=Path,
+        nargs=3,
+        metavar=("FREEZE", "PROTOCOL", "DEV_REPORT"),
+        help="enable held-out reporting with the committed freeze and its inputs",
+    )
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
+        return 0
+
+    if args.command == "policy-eval":
+        try:
+            frozen = None
+            if args.final is not None:
+                freeze, protocol, development = args.final
+                frozen = (
+                    freeze.read_bytes(),
+                    protocol.read_bytes(),
+                    development.read_bytes(),
+                )
+            policy_report = run_policy_eval(
+                args.output,
+                POLICY_PATH.read_bytes(),
+                args.revision,
+                split=Split.DEV if frozen is None else Split.TEST,
+                frozen=frozen,
+            )
+        except (OSError, ValueError) as exc:
+            print(f"Policy evaluation failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"backend=scripted split={policy_report['split']} "
+            f"valid_runs={policy_report['valid_runs']}"
+        )
         return 0
 
     if args.command == "benchmark-sweep":

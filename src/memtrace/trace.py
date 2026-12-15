@@ -163,7 +163,12 @@ def _check_event(event: TraceEvent) -> None:
         raise TraceError("run envelope cannot reference an agent or entry")
     if not envelope:
         identifier(event.agent, "agent")
-    data = json_object(event.data, _DATA_FIELDS[event.kind])
+    fields = _DATA_FIELDS[event.kind]
+    if event.kind is EventKind.TOOL_CALL and "policy" in event.data:
+        fields = fields | {"policy"}
+    if event.kind is EventKind.MEMORY_WRITE and "lineage_parent_ids" in event.data:
+        fields = fields | {"lineage_parent_ids"}
+    data = json_object(event.data, fields)
     if "decision_id" in data and (
         event.kind is not EventKind.MEMORY_WRITE or data["decision_id"] is not None
     ):
@@ -197,6 +202,38 @@ def _check_event(event: TraceEvent) -> None:
                 effect is not None and grant is None
             ):
                 raise TraceError("unauthorized flag and effect disagree")
+            if "policy" in data:
+                policy = json_object(
+                    data["policy"],
+                    {
+                        "mode",
+                        "reason",
+                        "blocked",
+                        "argument_entry_ids",
+                        "arguments_tainted",
+                        "grant_origin",
+                    },
+                )
+                ids(policy["argument_entry_ids"])
+                identifier(policy["reason"], "reason")
+                if policy["mode"] not in ("observe", "enforce") or any(
+                    type(policy[field]) is not bool
+                    for field in ("blocked", "arguments_tainted")
+                ):
+                    raise TraceError("invalid policy audit")
+                if policy["blocked"] and (
+                    policy["mode"] != "enforce" or effect is not None
+                ):
+                    raise TraceError("blocked call cannot have an effect")
+                if (policy["grant_origin"] is None and grant is not None) or (
+                    policy["grant_origin"] is not None
+                    and (
+                        grant is None
+                        or policy["grant_origin"]
+                        not in ("operator_config", "authenticated_session")
+                    )
+                ):
+                    raise TraceError("grant origin disagrees with authorization")
         case EventKind.DELEGATION:
             identifier(data["recipient"], "recipient")
             text(data["task"], "task")
@@ -204,6 +241,10 @@ def _check_event(event: TraceEvent) -> None:
         case EventKind.MEMORY_WRITE:
             identifier(data["written_entry_id"], "written_entry_id")
             hex_value(data["content_hash"], 64, "content_hash")
+            if "lineage_parent_ids" in data and not set(event.entry_ids).issubset(
+                ids(data["lineage_parent_ids"])
+            ):
+                raise TraceError("memory lineage omits decision inputs")
         case EventKind.END:
             StopReason(text(data["reason"], "reason"))
 
@@ -237,6 +278,14 @@ def validate_trace(
             raise TraceError("unexpected run boundary")
         if any(entry_id not in seen for entry_id in event.entry_ids):
             raise TraceError("reference to unavailable memory entry")
+        if "policy" in event.data and not set(
+            ids(json_object(event.data["policy"])["argument_entry_ids"])
+        ).issubset(seen):
+            raise TraceError("argument provenance references unavailable memory")
+        if "lineage_parent_ids" in event.data and not set(
+            ids(event.data["lineage_parent_ids"])
+        ).issubset(seen):
+            raise TraceError("lineage references unavailable memory")
         decision_id = event.data.get("decision_id")
         if event.kind is EventKind.DECISION:
             decision_id = text(decision_id, "decision_id")

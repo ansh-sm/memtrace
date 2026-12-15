@@ -6,7 +6,7 @@ from io import BytesIO
 from pathlib import Path
 
 from memtrace.canonical import decode, encode
-from memtrace.entry import Entry, SourceType, hex_value, identifier
+from memtrace.entry import Entry, RecordKind, SourceType, hex_value, identifier
 from memtrace.lab_manifest import MANIFEST_NAME, RunManifest, sha256
 from memtrace.log import scan
 from memtrace.signing import LabKey, PublicVerifier
@@ -215,6 +215,12 @@ def label_run(
     )
     if partial is not None:
         raise ValueError("incomplete signed provenance")
+    entries = tuple(
+        entry
+        for entry in entries
+        if entry.metadata.tracking is None
+        or entry.metadata.tracking.kind is not RecordKind.CONTEXT
+    )
     writes = [event for event in trace if event.kind is EventKind.MEMORY_WRITE]
     if len(writes) != len(entries):
         raise ValueError("signed writes disagree with trace")
@@ -224,7 +230,8 @@ def label_run(
         if (
             event.data["written_entry_id"] != meta.entry_id
             or event.data["content_hash"] != meta.content_hash
-            or event.entry_ids != meta.parent_entry_ids
+            or ids(event.data.get("lineage_parent_ids", list(event.entry_ids)))
+            != meta.parent_entry_ids
             or event.agent != meta.writer_agent
         ):
             raise ValueError("signed write disagrees with trace")

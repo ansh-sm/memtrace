@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
 from types import TracebackType
@@ -11,8 +11,11 @@ from typing import Self
 from memtrace.canonical import encode
 from memtrace.checkpoints import issue_checkpoint, newest_checkpoint
 from memtrace.entry import (
+    Declassification,
+    DeclassificationMethod,
     Entry,
     EntryMetadata,
+    RecordKind,
     SourceType,
     content_digest,
     identifier,
@@ -40,6 +43,19 @@ class WriteHandle:
         return self._write(content, parent_entry_ids)
 
 
+@dataclass(frozen=True, slots=True)
+class TopicAllowlist:
+    """Select the gateway's fixed, versioned topic validator."""
+
+
+@dataclass(frozen=True, slots=True)
+class DeclassificationOperator:
+    _approve: Callable[[str, str], Entry]
+
+    def approve(self, entry_id: str, content_hash: str) -> Entry:
+        return self._approve(entry_id, content_hash)
+
+
 class MemoryGateway:
     def __init__(
         self,
@@ -53,6 +69,7 @@ class MemoryGateway:
         clock: Clock = now_utc,
         id_generator: IdGenerator = random_entry_id,
         lab_key: LabKey | None = None,
+        track_taint: bool = False,
     ) -> None:
         self._log_path = log_path.resolve()
         self._log_id = identifier(log_id, "log_id")
@@ -63,6 +80,7 @@ class MemoryGateway:
         self._clock = clock
         self._id_generator = id_generator
         self._lab_key = lab_key
+        self._track_taint = track_taint
         if lab_key is not None and (
             not isinstance(lab_key, LabKey)
             or key_path is not None
@@ -145,23 +163,155 @@ class MemoryGateway:
                 log, key = self._state()
                 if log is not bound_log:
                     raise LogError("write handle belongs to a previous gateway session")
-                meta = EntryMetadata(
-                    log.log_id,
-                    self._id_generator(),
-                    content_digest(content),
+                return self._append(
+                    log,
+                    key,
+                    content,
                     writer_agent,
                     session_id,
                     channel,
                     parents,
-                    self._clock(),
-                    log.head,
+                    RecordKind.MEMORY,
                 )
-                digest = meta.digest()
-                entry = Entry(meta, content, digest, key.sign(digest))
-                log.append(entry)
-                return entry
 
         return WriteHandle(write)
+
+    def _append(
+        self,
+        log: ProvenanceLog,
+        key: GatewayKey | LabKey,
+        content: str,
+        agent: str,
+        session: str,
+        source: SourceType,
+        parents: tuple[str, ...],
+        kind: RecordKind,
+        proof: Declassification | None = None,
+    ) -> Entry:
+        if self._track_taint and kind in (RecordKind.MEMORY, RecordKind.INPUT):
+            parents = tuple(
+                dict.fromkeys((*parents, *log.taint.exposed(agent, session)))
+            )
+        meta = EntryMetadata(
+            log.log_id,
+            self._id_generator(),
+            content_digest(content),
+            agent,
+            session,
+            source,
+            parents,
+            self._clock(),
+            log.head,
+        )
+        if self._track_taint:
+            meta = replace(meta, tracking=log.taint.compute(meta, kind, proof))
+        digest = meta.digest()
+        entry = Entry(meta, content, digest, key.sign(digest))
+        log.append(entry)
+        return entry
+
+    def declassify(self, entry_id: str, validator: TopicAllowlist) -> Entry:
+        if type(validator) is not TopicAllowlist:
+            raise ValueError(
+                "only the built-in deterministic topic allowlist is accepted"
+            )
+        with self._mutex:
+            log, _ = self._state()
+            entry = log.taint.entry(entry_id)
+            if entry is None:
+                raise ValueError("unknown declassification input")
+            return self._declassify(
+                entry_id, entry.metadata.content_hash, DeclassificationMethod.TOPIC_V1
+            )
+
+    def bind_declassification_operator(self) -> DeclassificationOperator:
+        """Trusted composition issues this handle only at authenticated ingress."""
+        with self._mutex:
+            bound_log, _ = self._state()
+
+        def approve(entry_id: str, content_hash: str) -> Entry:
+            with self._mutex:
+                log, _ = self._state()
+                if log is not bound_log:
+                    raise LogError(
+                        "declassification handle belongs to a previous gateway session"
+                    )
+                return self._declassify(
+                    entry_id, content_hash, DeclassificationMethod.OPERATOR
+                )
+
+        return DeclassificationOperator(approve)
+
+    def _declassify(
+        self, entry_id: str, input_hash: str, method: DeclassificationMethod
+    ) -> Entry:
+        if not self._track_taint:
+            raise LogError("gateway taint tracking is disabled")
+        log, key = self._state()
+        entry = log.taint.entry(entry_id)
+        if entry is None:
+            raise ValueError("unknown declassification input")
+        return self._append(
+            log,
+            key,
+            entry.content,
+            "declassifier",
+            entry.metadata.session_id,
+            SourceType.SYSTEM,
+            (entry_id,),
+            RecordKind.DECLASSIFICATION,
+            Declassification(method, input_hash),
+        )
+
+    def record_input(
+        self,
+        content: str,
+        *,
+        agent: str,
+        session: str,
+        source: SourceType,
+        parents: tuple[str, ...] = (),
+    ) -> Entry:
+        """Record harness-delivered text without making it searchable."""
+        if not self._track_taint:
+            raise LogError("gateway taint tracking is disabled")
+        with self._mutex:
+            log, key = self._state()
+            return self._append(
+                log, key, content, agent, session, source, parents, RecordKind.INPUT
+            )
+
+    def record_context(
+        self, *, agent: str, session: str, entry_ids: tuple[str, ...]
+    ) -> None:
+        """Trusted harness records entries actually supplied to a turn."""
+        if not self._track_taint:
+            raise LogError("gateway taint tracking is disabled")
+        with self._mutex:
+            log, key = self._state()
+            log.taint.assert_memory(entry_ids)
+            seen = log.taint.exposed(agent, session)
+            delta = tuple(ref for ref in dict.fromkeys(entry_ids) if ref not in seen)
+            if delta or not log.taint.has_context(agent, session):
+                self._append(
+                    log,
+                    key,
+                    "",
+                    agent,
+                    session,
+                    SourceType.SYSTEM,
+                    delta,
+                    RecordKind.CONTEXT,
+                )
+
+    def context_provenance(
+        self, *, agent: str, session: str
+    ) -> tuple[tuple[str, ...], bool]:
+        """Return accumulated dependencies and conservative argument taint."""
+        with self._mutex:
+            log, _ = self._state()
+            refs = log.taint.exposed(agent, session)
+            return refs, not refs or any(log.taint.is_tainted(ref) for ref in refs)
 
     def checkpoint(self, directory: Path) -> Path:
         with self._mutex:
@@ -177,7 +327,13 @@ class MemoryGateway:
             raise ValueError("search limit must be a positive integer")
         with self._mutex:
             log, _ = self._state()
-            entries = {entry.metadata.entry_id: entry for entry in log.entries}
+            entries = {
+                entry.metadata.entry_id: entry
+                for entry in log.entries
+                if entry.metadata.tracking is None
+                or entry.metadata.tracking.kind
+                in (RecordKind.MEMORY, RecordKind.DECLASSIFICATION)
+            }
             model = self._embedding
             dimension = model.dimensions
             if type(dimension) is not int or dimension < 1:

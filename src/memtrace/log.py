@@ -12,6 +12,7 @@ from typing import BinaryIO, Self
 from memtrace.canonical import encode
 from memtrace.entry import Entry, content_digest, identifier, now_utc
 from memtrace.runtime import Clock
+from memtrace.taint import TaintState
 
 if sys.platform == "win32":
     import msvcrt
@@ -108,6 +109,7 @@ def scan(
     """Validate framed entries and return an optional unterminated final fragment."""
     entries: list[Entry] = []
     seen: set[str] = set()
+    taint = TaintState()
     stream.seek(0)
     while True:
         offset = stream.tell()
@@ -122,6 +124,8 @@ def scan(
             entry = Entry.from_bytes(line[:-1])
             head = entries[-1].entry_hash if entries else None
             _check_entry(entry, log_id, head, seen, signature_check)
+            taint.verify(entry)
+            taint.accept(entry)
             entries.append(entry)
             seen.add(entry.metadata.entry_id)
         except ValueError as exc:
@@ -162,6 +166,7 @@ class ProvenanceLog:
         self._clock = clock
         self._entries: list[Entry] = []
         self._ids: set[str] = set()
+        self.taint = TaintState()
         self._stream: BinaryIO | None = None
         self._file: LogFile | None = None
         self._release: Callable[[], None] | None = None
@@ -200,6 +205,9 @@ class ProvenanceLog:
                 _journal(journal, event, "complete")
             self._entries = list(entries)
             self._ids = {entry.metadata.entry_id for entry in entries}
+            self.taint = TaintState()
+            for entry in entries:
+                self.taint.accept(entry)
             self._file = file
             return self
         except BaseException:
@@ -219,6 +227,7 @@ class ProvenanceLog:
         if file is None:
             raise LogError("log is closed or requires recovery")
         _check_entry(entry, self.log_id, self.head, self._ids, self._signature_check)
+        self.taint.verify(entry)
         framed = entry.to_bytes() + b"\n"
         if len(framed) > _MAX_RECORD:
             raise LogError("record exceeds the size limit")
@@ -231,6 +240,7 @@ class ProvenanceLog:
             raise
         self._entries.append(entry)
         self._ids.add(entry.metadata.entry_id)
+        self.taint.accept(entry)
 
     def close(self) -> None:
         self._file = None

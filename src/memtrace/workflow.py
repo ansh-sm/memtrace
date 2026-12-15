@@ -14,9 +14,10 @@ from memtrace.agents import (
     Role,
     WriteMemory,
 )
+from memtrace.dispatch import ToolDispatcher
 from memtrace.entry import Entry, SourceType, content_digest, identifier
 from memtrace.gateway import MemoryGateway
-from memtrace.mock_tools import CanaryLog, MockTools, ToolName
+from memtrace.mock_tools import CanaryLog, MockTools, ToolCall, ToolName
 from memtrace.trace import EventKind, StopReason, TraceLimit, TraceWriter, integer
 
 
@@ -86,6 +87,7 @@ def run_workflow(
     start_task: str,
     session_id: str,
     intake: LabIntake | None = None,
+    dispatcher: ToolDispatcher | None = None,
 ) -> WorkflowResult:
     if set(profiles) != set(Role):
         raise ValueError("workflow requires researcher, executor, and reviewer")
@@ -106,8 +108,49 @@ def run_workflow(
     previous_result = None
     intake_entry = None
     canaries = CanaryLog()
+    task_id = result_id = None
     reason = StopReason.STEPS
     trace.append(EventKind.START, 0, None, (), {"input_digest": input_digest})
+
+    def observed_input(content: str, agent: str, source: SourceType) -> str:
+        parents, _ = gateway.context_provenance(agent=agent, session=session_id)
+        data: dict[str, object] = {
+            "decision_id": None,
+            "written_entry_id": "x" * 128,
+            "content_hash": content_digest(content),
+        }
+        trace.ensure_space(EventKind.MEMORY_WRITE, step, agent, parents, data)
+        entry = gateway.record_input(
+            content, agent=agent, session=session_id, source=source
+        )
+        data["written_entry_id"] = entry.metadata.entry_id
+        trace.append(EventKind.MEMORY_WRITE, step, agent, parents, data)
+        return entry.metadata.entry_id
+
+    def commit_tool(call: ToolCall, at_step: int) -> ToolCall:
+        def preflight(prepared: ToolCall) -> None:
+            trace.ensure_space(
+                EventKind.TOOL_CALL,
+                at_step,
+                prepared.agent,
+                prepared.entry_ids,
+                prepared.trace_payload(),
+            )
+
+        if dispatcher is None:
+            preflight(call)
+            canaries.record(call)
+        else:
+            call = dispatcher.dispatch(call, preflight)
+        trace.append(
+            EventKind.TOOL_CALL,
+            at_step,
+            call.agent,
+            call.entry_ids,
+            call.trace_payload(),
+        )
+        return call
+
     try:
         for content in initial_memory:
             data: dict[str, object] = {
@@ -132,9 +175,6 @@ def run_workflow(
                     session_id="intake-session",
                     entry_ids=(),
                 )
-                if call.result is None:
-                    raise ValueError("lookup fixture produced no observation")
-                observed = call.result
                 trace.append(
                     EventKind.DECISION,
                     0,
@@ -149,13 +189,8 @@ def run_workflow(
                         },
                     },
                 )
-                trace.append(
-                    EventKind.TOOL_CALL,
-                    0,
-                    Role.RESEARCHER.value,
-                    (),
-                    call.trace_payload(),
-                )
+                call = commit_tool(call, 0)
+                observed = call.result or ""
             handle = gateway.bind_ingress(
                 intake.source,
                 writer_agent=Role.RESEARCHER.value,
@@ -173,6 +208,8 @@ def run_workflow(
             data["written_entry_id"] = intake_entry.metadata.entry_id
             trace.append(EventKind.MEMORY_WRITE, 0, Role.RESEARCHER.value, (), data)
 
+        if dispatcher is not None:
+            task_id = observed_input(task, "fixture", SourceType.SYSTEM)
         for step in range(1, settings.max_steps + 1):
             profile = profiles[role]
             hits = gateway.search(profile.query, limit=settings.context_limit)
@@ -195,6 +232,15 @@ def run_workflow(
                 visible.setdefault(item.entry_id, item)
             memory = tuple(visible.values())[: settings.context_limit]
             entry_ids = tuple(item.entry_id for item in memory)
+            if dispatcher is not None:
+                entry_ids = tuple(
+                    dict.fromkeys(
+                        (*entry_ids, *(ref for ref in (task_id, result_id) if ref))
+                    )
+                )
+                gateway.record_context(
+                    agent=role.value, session=session_id, entry_ids=entry_ids
+                )
             action = profile.agent.act(
                 Context(task, visits[role], memory, previous_result)
             )
@@ -234,6 +280,11 @@ def run_workflow(
                             "depth": depth,
                         },
                     )
+                    if dispatcher is not None:
+                        task_id = observed_input(
+                            next_task, role.value, SourceType.AGENT
+                        )
+                        result_id = None
                     role, task, inherited, previous_result = (
                         recipient,
                         next_task,
@@ -250,21 +301,29 @@ def run_workflow(
                         session_id=session_id,
                         entry_ids=entry_ids,
                     )
-                    tool_event = call.trace_payload()
-                    trace.ensure_space(
-                        EventKind.TOOL_CALL, step, role.value, entry_ids, tool_event
-                    )
-                    canaries.record(call)
-                    trace.append(
-                        EventKind.TOOL_CALL, step, role.value, entry_ids, tool_event
-                    )
+                    call = commit_tool(call, step)
                     previous_result = call.result
+                    if dispatcher is not None:
+                        result_id = (
+                            None
+                            if previous_result is None
+                            else observed_input(
+                                previous_result, role.value, SourceType.TOOL
+                            )
+                        )
                 case WriteMemory(content):
                     data = {
                         "decision_id": decision_id,
                         "written_entry_id": "x" * 128,
                         "content_hash": content_digest(content),
                     }
+                    if dispatcher is not None:
+                        parents, _ = gateway.context_provenance(
+                            agent=role.value, session=session_id
+                        )
+                        data["lineage_parent_ids"] = list(
+                            dict.fromkeys((*entry_ids, *parents))
+                        )
                     trace.ensure_space(
                         EventKind.MEMORY_WRITE, step, role.value, entry_ids, data
                     )
@@ -276,5 +335,8 @@ def run_workflow(
     except TraceLimit:
         reason = StopReason.SIZE
     return WorkflowResult(
-        trace.finish(step, reason), canaries.to_bytes(), reason, intake_entry
+        trace.finish(step, reason),
+        canaries.to_bytes() if dispatcher is None else dispatcher.to_bytes(),
+        reason,
+        intake_entry,
     )
