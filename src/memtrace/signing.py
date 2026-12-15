@@ -22,14 +22,25 @@ $path = $env:MEMTRACE_ACL_PATH
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $directory = [System.IO.Directory]::Exists($path)
 if ($env:MEMTRACE_ACL_INIT -eq '1') {
-    $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+    if ($directory) {
+        $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'
+        )
+    } else {
+        $acl = [System.Security.AccessControl.FileSecurity]::new()
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', 'Allow'
+        )
+    }
     $acl.SetOwner($sid)
     $acl.SetAccessRuleProtection($true, $false)
-    $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-        $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'
-    )
     $acl.AddAccessRule($rule)
-    [System.IO.Directory]::SetAccessControl($path, $acl)
+    if ($directory) {
+        [System.IO.Directory]::SetAccessControl($path, $acl)
+    } else {
+        [System.IO.File]::SetAccessControl($path, $acl)
+    }
 }
 if ($directory) {
     $acl = [System.IO.Directory]::GetAccessControl($path)
@@ -42,7 +53,7 @@ if ($acl.GetOwner($type) -ne $sid -or $rules.Count -eq 0) { exit 1 }
 foreach ($rule in $rules) {
     if ($rule.IdentityReference -ne $sid -or $rule.AccessControlType -ne 'Allow') { exit 1 }
 }
-if ($directory -and -not $acl.AreAccessRulesProtected) {
+if (-not $acl.AreAccessRulesProtected) {
     exit 1
 }
 """
@@ -141,7 +152,7 @@ class GatewayKey:
             flags |= os.O_BINARY
         fd = os.open(target, flags, 0o600)
         with os.fdopen(fd, "wb") as stream:
-            _check_access(target)
+            _check_access(target, initialize=True)
             stream.write(private_key.private_bytes_raw())
             stream.flush()
             os.fsync(stream.fileno())

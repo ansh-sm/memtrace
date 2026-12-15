@@ -75,8 +75,9 @@ does not honor flushes. Use local disks, not synced or shared storage.
 
 The Windows default is `%LOCALAPPDATA%\memtrace\gateway.key`, outside the
 checkout and the synced project directory. The directory is created with an
-ACL restricted to the current user before any private bytes are written.
-Startup checks the owner and ACL of both directory and file. On Linux, the
+ACL restricted to the current user. The gateway also sets the file owner and
+protects its ACL from inheritance before writing any private bytes. Startup
+checks the owner and ACL of both directory and file. On Linux, the
 default is `${XDG_DATA_HOME:-~/.local/share}/memtrace/gateway.key` and
 ownership and user-only permissions are checked. Key generation is exclusive
 and loading never regenerates an absent or corrupt key. Both refuse key
