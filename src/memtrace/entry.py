@@ -9,6 +9,7 @@ from enum import StrEnum
 from memtrace.canonical import decode, encode
 
 _ENTRY_DOMAIN = b"memtrace:entry:v1\x00"
+_TAINT_DOMAIN = b"memtrace:entry:v2\x00"
 _HEX = re.compile(r"[0-9a-f]+", re.ASCII)
 _ID = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}", re.ASCII)
 _TIMESTAMP = re.compile(
@@ -22,6 +23,52 @@ class SourceType(StrEnum):
     WEB = "web"
     AGENT = "agent"
     SYSTEM = "system"
+
+
+class TaintLabel(StrEnum):
+    TRUSTED = "trusted"
+    UNTRUSTED = "untrusted"
+    DERIVED = "derived"
+
+
+class RecordKind(StrEnum):
+    MEMORY = "memory"
+    CONTEXT = "context"
+
+
+@dataclass(frozen=True, slots=True)
+class Tracking:
+    kind: RecordKind
+    label: TaintLabel
+    tainted: bool
+    context_entry_ids: tuple[str, ...] = ()
+
+    def to_object(self) -> dict[str, object]:
+        return {
+            "kind": self.kind.value,
+            "label": self.label.value,
+            "tainted": self.tainted,
+            "context_entry_ids": list(self.context_entry_ids),
+        }
+
+    @classmethod
+    def parse(cls, value: object) -> "Tracking":
+        if not isinstance(value, dict) or value.keys() != {
+            "kind",
+            "label",
+            "tainted",
+            "context_entry_ids",
+        }:
+            raise ValueError("invalid tracking fields")
+        state, refs = value["tainted"], value["context_entry_ids"]
+        if not isinstance(state, bool) or not isinstance(refs, list):
+            raise ValueError("invalid taint or context evidence")
+        entry_ids = tuple(identifier(ref, "context_entry_id") for ref in refs)
+        if len(entry_ids) != len(set(entry_ids)):
+            raise ValueError("duplicate context entry ID")
+        return cls(
+            RecordKind(value["kind"]), TaintLabel(value["label"]), state, entry_ids
+        )
 
 
 def identifier(value: object, field: str) -> str:
@@ -55,6 +102,7 @@ class EntryMetadata:
     parent_entry_ids: tuple[str, ...]
     timestamp: str
     prev_hash: str | None
+    tracking: Tracking | None = None
 
     def __post_init__(self) -> None:
         for field in ("log_id", "entry_id", "writer_agent", "session_id"):
@@ -75,8 +123,8 @@ class EntryMetadata:
         datetime.fromisoformat(self.timestamp)
 
     def to_object(self) -> dict[str, object]:
-        return {
-            "schema_version": 1,
+        result: dict[str, object] = {
+            "schema_version": 1 if self.tracking is None else 2,
             "log_id": self.log_id,
             "entry_id": self.entry_id,
             "content_hash": self.content_hash,
@@ -87,9 +135,13 @@ class EntryMetadata:
             "timestamp": self.timestamp,
             "prev_hash": self.prev_hash,
         }
+        if self.tracking is not None:
+            result["tracking"] = self.tracking.to_object()
+        return result
 
     def digest(self) -> str:
-        return hashlib.sha256(_ENTRY_DOMAIN + encode(self.to_object())).hexdigest()
+        domain = _ENTRY_DOMAIN if self.tracking is None else _TAINT_DOMAIN
+        return hashlib.sha256(domain + encode(self.to_object())).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,10 +170,14 @@ class Entry:
     @classmethod
     def from_bytes(cls, raw: bytes) -> "Entry":
         obj = decode(raw)
-        if not isinstance(obj, dict) or obj.keys() != _ENTRY_KEYS:
+        if not isinstance(obj, dict):
             raise ValueError("invalid entry fields")
-        if type(obj["schema_version"]) is not int or obj["schema_version"] != 1:
+        version = obj.get("schema_version")
+        if type(version) is not int or version not in (1, 2):
             raise ValueError("unsupported entry schema")
+        expected = _ENTRY_KEYS if version == 1 else _ENTRY_KEYS | {"tracking"}
+        if obj.keys() != expected:
+            raise ValueError("invalid entry fields")
         content: object = obj["content"]
         timestamp: object = obj["timestamp"]
         parents: object = obj["parent_entry_ids"]
@@ -144,6 +200,7 @@ class Entry:
             prev_hash=None
             if previous is None
             else hex_value(previous, 64, "prev_hash"),
+            tracking=Tracking.parse(obj["tracking"]) if version == 2 else None,
         )
         return cls(
             meta,
@@ -153,7 +210,9 @@ class Entry:
         )
 
 
-_ENTRY_KEYS = {field.name for field in fields(EntryMetadata)} | {
+_ENTRY_KEYS = {
+    field.name for field in fields(EntryMetadata) if field.name != "tracking"
+} | {
     "schema_version",
     "content",
     "entry_hash",

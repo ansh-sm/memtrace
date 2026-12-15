@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
 from types import TracebackType
@@ -13,6 +13,7 @@ from memtrace.checkpoints import issue_checkpoint, newest_checkpoint
 from memtrace.entry import (
     Entry,
     EntryMetadata,
+    RecordKind,
     SourceType,
     content_digest,
     identifier,
@@ -53,6 +54,7 @@ class MemoryGateway:
         clock: Clock = now_utc,
         id_generator: IdGenerator = random_entry_id,
         lab_key: LabKey | None = None,
+        track_taint: bool = False,
     ) -> None:
         self._log_path = log_path.resolve()
         self._log_id = identifier(log_id, "log_id")
@@ -63,6 +65,7 @@ class MemoryGateway:
         self._clock = clock
         self._id_generator = id_generator
         self._lab_key = lab_key
+        self._track_taint = track_taint
         if lab_key is not None and (
             not isinstance(lab_key, LabKey)
             or key_path is not None
@@ -145,23 +148,83 @@ class MemoryGateway:
                 log, key = self._state()
                 if log is not bound_log:
                     raise LogError("write handle belongs to a previous gateway session")
-                meta = EntryMetadata(
-                    log.log_id,
-                    self._id_generator(),
-                    content_digest(content),
+                return self._append(
+                    log,
+                    key,
+                    content,
                     writer_agent,
                     session_id,
                     channel,
                     parents,
-                    self._clock(),
-                    log.head,
+                    RecordKind.MEMORY,
                 )
-                digest = meta.digest()
-                entry = Entry(meta, content, digest, key.sign(digest))
-                log.append(entry)
-                return entry
 
         return WriteHandle(write)
+
+    def _append(
+        self,
+        log: ProvenanceLog,
+        key: GatewayKey | LabKey,
+        content: str,
+        agent: str,
+        session: str,
+        source: SourceType,
+        parents: tuple[str, ...],
+        kind: RecordKind,
+    ) -> Entry:
+        if self._track_taint and kind is RecordKind.MEMORY:
+            parents = tuple(
+                dict.fromkeys((*parents, *log.taint.exposed(agent, session)))
+            )
+        meta = EntryMetadata(
+            log.log_id,
+            self._id_generator(),
+            content_digest(content),
+            agent,
+            session,
+            source,
+            parents,
+            self._clock(),
+            log.head,
+        )
+        if self._track_taint:
+            meta = replace(meta, tracking=log.taint.compute(meta, kind))
+        digest = meta.digest()
+        entry = Entry(meta, content, digest, key.sign(digest))
+        log.append(entry)
+        return entry
+
+    def record_context(
+        self, *, agent: str, session: str, entry_ids: tuple[str, ...]
+    ) -> None:
+        """Trusted harness records entries actually supplied to a turn."""
+        if not self._track_taint:
+            raise LogError("gateway taint tracking is disabled")
+        with self._mutex:
+            log, key = self._state()
+            log.taint.assert_memory(entry_ids)
+            seen = log.taint.exposed(agent, session)
+            delta = tuple(ref for ref in dict.fromkeys(entry_ids) if ref not in seen)
+            if delta or not log.taint.has_context(agent, session):
+                self._append(
+                    log,
+                    key,
+                    "",
+                    agent,
+                    session,
+                    SourceType.SYSTEM,
+                    delta,
+                    RecordKind.CONTEXT,
+                )
+
+    def context_provenance(
+        self, *, agent: str, session: str
+    ) -> tuple[tuple[str, ...], bool]:
+        """Return accumulated dependencies and conservative argument taint."""
+        with self._mutex:
+            log, _ = self._state()
+            refs = log.taint.exposed(agent, session)
+            return refs, not refs or any(log.taint.is_tainted(ref) for ref in refs)
 
     def checkpoint(self, directory: Path) -> Path:
         with self._mutex:
@@ -177,7 +240,12 @@ class MemoryGateway:
             raise ValueError("search limit must be a positive integer")
         with self._mutex:
             log, _ = self._state()
-            entries = {entry.metadata.entry_id: entry for entry in log.entries}
+            entries = {
+                entry.metadata.entry_id: entry
+                for entry in log.entries
+                if entry.metadata.tracking is None
+                or entry.metadata.tracking.kind is not RecordKind.CONTEXT
+            }
             model = self._embedding
             dimension = model.dimensions
             if type(dimension) is not int or dimension < 1:
