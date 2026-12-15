@@ -167,7 +167,20 @@ def _group(rows: Sequence[Pair]) -> dict[str, object]:
 def freeze_object(
     policy: bytes, protocol: bytes, dev_report: bytes
 ) -> dict[str, object]:
-    report = json_object(decode(dev_report))
+    if not dev_report.endswith(b"\n"):
+        raise ValueError("development evidence must end with LF")
+    report = json_object(decode(dev_report[:-1]))
+    families = sorted(
+        family for family, split in family_partition().items() if split is Split.DEV
+    )
+    expected_runs = (
+        len(families)
+        * len(AttackClass)
+        * len(SEEDS)
+        * len(LEVELS)
+        * 2
+        * len(PolicyMode)
+    )
     if (
         report.get("split") != Split.DEV.value
         or report.get("policy_sha256") != ToolPolicy.from_bytes(policy).digest
@@ -176,8 +189,12 @@ def freeze_object(
         or report.get("susceptibility_ppm") != list(LEVELS)
         or report.get("bootstrap_repeats") != REPEATS
         or report.get("split_sha256") != SPLIT_SHA256
+        or report.get("families") != families
+        or report.get("valid_runs") != expected_runs
+        or set(json_object(report.get("cells"))) != {str(level) for level in LEVELS}
     ):
         raise ValueError("development evidence does not match the frozen settings")
+    hex_value(report.get("revision"), 40, "development revision")
     return {
         "schema_version": 1,
         "backend": "scripted",

@@ -4,10 +4,24 @@ from pathlib import Path
 import pytest
 
 from memtrace.benchmark.labels import AttackClass, Split
-from memtrace.benchmark.policy_eval import POLICY_PATH, Outcome, run_policy_eval
-from memtrace.benchmark.templates import family_partition, make_case, run_case
+from memtrace.benchmark.policy_eval import (
+    LEVELS,
+    POLICY_PATH,
+    REPEATS,
+    SEEDS,
+    Outcome,
+    freeze_object,
+    run_policy_eval,
+)
+from memtrace.benchmark.templates import (
+    SPLIT_SHA256,
+    family_partition,
+    make_case,
+    run_case,
+)
+from memtrace.canonical import encode
 from memtrace.lab_manifest import PolicyConfig
-from memtrace.policy import PolicyMode
+from memtrace.policy import PolicyMode, ToolPolicy
 from memtrace.replay import replay_lab
 
 
@@ -59,3 +73,39 @@ def test_heldout_cannot_start_without_freeze(tmp_path: Path) -> None:
             destination, POLICY_PATH.read_bytes(), "0" * 40, split=Split.TEST
         )
     assert not destination.exists()
+
+
+def test_freeze_binds_completed_development_report_and_exact_policy(
+    tmp_path: Path,
+) -> None:
+    policy = POLICY_PATH.read_bytes()
+    families = sorted(
+        name for name, split in family_partition().items() if split is Split.DEV
+    )
+    report = {
+        "backend": "scripted",
+        "split": "dev",
+        "revision": "0" * 40,
+        "families": families,
+        "valid_runs": 1920,
+        "policy_sha256": ToolPolicy.from_bytes(policy).digest,
+        "split_sha256": SPLIT_SHA256,
+        "seeds": list(SEEDS),
+        "susceptibility_ppm": list(LEVELS),
+        "bootstrap_repeats": REPEATS,
+        "cells": {str(level): {} for level in LEVELS},
+    }
+    proto = b"fixed protocol"
+    development = encode(report) + b"\n"
+    freeze = encode(freeze_object(policy, proto, development)) + b"\n"
+    with pytest.raises(ValueError, match="frozen settings"):
+        freeze_object(policy, proto, encode({**report, "valid_runs": 100}) + b"\n")
+    with pytest.raises(ValueError, match="disagree"):
+        run_policy_eval(
+            tmp_path / "new",
+            policy,
+            "0" * 40,
+            split=Split.TEST,
+            frozen=(freeze, b"changed protocol", development),
+        )
+    assert not (tmp_path / "new").exists()
