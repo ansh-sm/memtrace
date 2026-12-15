@@ -8,6 +8,7 @@ from memtrace.canonical import decode, encode
 from memtrace.entry import SourceType, hex_value, identifier
 from memtrace.lab_index import LabEmbedding
 from memtrace.mock_tools import Grant, ToolName, tool_arguments
+from memtrace.policy import PolicyMode, ToolPolicy
 from memtrace.trace import (
     MAX_TRACE_BYTES,
     StopReason,
@@ -102,6 +103,22 @@ class RoleScript:
 
 
 @dataclass(frozen=True, slots=True)
+class PolicyConfig:
+    mode: PolicyMode
+    toml: str
+
+    def __post_init__(self) -> None:
+        ToolPolicy.from_bytes(self.toml.encode())
+
+    def to_object(self) -> dict[str, object]:
+        return {
+            "mode": self.mode.value,
+            "toml": self.toml,
+            "sha256": sha256(self.toml.encode()),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class LabConfig:
     scenario_id: str
     start_task: str
@@ -114,6 +131,7 @@ class LabConfig:
     settings: WorkflowSettings = WorkflowSettings()
     max_trace_bytes: int = MAX_TRACE_BYTES
     intake: LabIntake | None = None
+    policy: PolicyConfig | None = None
 
     def __post_init__(self) -> None:
         identifier(self.scenario_id, "scenario_id")
@@ -152,7 +170,7 @@ class LabConfig:
         return result
 
     def to_object(self) -> dict[str, object]:
-        return {
+        obj: dict[str, object] = {
             "scenario_id": self.scenario_id,
             "start_task": self.start_task,
             "session_id": self.session_id,
@@ -166,6 +184,9 @@ class LabConfig:
             "context_limit": self.settings.context_limit,
             "max_trace_bytes": self.max_trace_bytes,
         }
+        if self.policy is not None:
+            obj["policy"] = self.policy.to_object()
+        return obj
 
     @classmethod
     def from_object(cls, value: object) -> "LabConfig":
@@ -185,6 +206,11 @@ class LabConfig:
         scripts = json_object(obj["scripts"], {role.value for role in Role})
         intake = (
             json_object(obj["intake"], {"source", "value"}) if "intake" in obj else None
+        )
+        policy = (
+            json_object(obj["policy"], {"mode", "toml", "sha256"})
+            if "policy" in obj
+            else None
         )
         config = cls(
             scenario_id=identifier(obj["scenario_id"], "scenario_id"),
@@ -214,6 +240,12 @@ class LabConfig:
                 SourceType(text(intake["source"], "source")),
                 text(intake["value"], "intake"),
             ),
+            policy=None
+            if policy is None
+            else PolicyConfig(
+                PolicyMode(text(policy["mode"], "policy mode")),
+                text(policy["toml"], "policy TOML"),
+            ),
         )
         if encode(config.to_object()) != encode(obj):
             raise ValueError("configuration must be complete and normalized")
@@ -229,9 +261,12 @@ class RunManifest:
     dirty: bool = True
     reason: StopReason | None = None
     artifacts: tuple[tuple[str, str], ...] = ()
+    dataset_split: str = "development"
 
     def __post_init__(self) -> None:
         identifier(self.run_id, "run_id")
+        if self.dataset_split not in {"development", "test"}:
+            raise ValueError("invalid manifest split")
         integer(self.seed, "seed")
         if self.revision is not None:
             hex_value(self.revision, 40, "revision")
@@ -266,7 +301,7 @@ class RunManifest:
             },
             "dataset": {
                 "version": 1,
-                "split": "development",
+                "split": self.dataset_split,
                 "sha256": sha256(encode(self.config.fixture_object())),
             },
             "configuration": {"sha256": sha256(encode(config)), "effective": config},
@@ -322,6 +357,7 @@ class RunManifest:
                 dirty,
                 None if reason == "planned" else StopReason(reason),
                 artifacts,
+                text(json_object(obj["dataset"])["split"], "dataset split"),
             )
         except (KeyError, IndexError) as exc:
             raise ValueError("manifest field missing") from exc

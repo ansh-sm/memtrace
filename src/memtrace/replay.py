@@ -8,11 +8,13 @@ from random import Random
 
 from memtrace.agents import ScriptedAgent
 from memtrace.canonical import encode
+from memtrace.dispatch import ToolDispatcher
 from memtrace.entry import Entry
 from memtrace.gateway import MemoryGateway
 from memtrace.lab_index import LabEmbedding, LabIndex
 from memtrace.lab_manifest import MANIFEST_NAME, MAX_MANIFEST_BYTES, RunManifest, sha256
 from memtrace.mock_tools import MockTools
+from memtrace.policy import ToolPolicy
 from memtrace.runtime import LogicalClock, SeededIdGenerator
 from memtrace.signing import LabKey, default_key_path
 from memtrace.trace import TraceWriter
@@ -66,7 +68,18 @@ def run_lab(
         clock=LogicalClock(),
         id_generator=SeededIdGenerator(manifest.seed),
         lab_key=key,
+        track_taint=config.policy is not None,
     ) as gateway:
+        dispatcher = (
+            None
+            if config.policy is None
+            else ToolDispatcher(
+                gateway,
+                ToolPolicy.from_bytes(config.policy.toml.encode()),
+                config.policy.mode,
+                config.grants,
+            )
+        )
         result = run_workflow(
             gateway,
             TraceWriter(manifest.run_id, config.max_trace_bytes),
@@ -78,6 +91,7 @@ def run_lab(
             start_task=config.start_task,
             session_id=config.session_id,
             intake=config.intake,
+            dispatcher=dispatcher,
         )
     verify_log(log_path, log_id=manifest.run_id, public_key=key.public_hex)
     artifacts = (
