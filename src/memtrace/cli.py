@@ -2,6 +2,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from memtrace.benchmark.sweep import SweepPlan, run_sweep
 from memtrace.lab_manifest import RunManifest, demo_config
 from memtrace.replay import replay_lab, run_lab
 from memtrace.signing import LabKey
@@ -34,10 +35,36 @@ def main() -> int:
     replay.add_argument("manifest", type=Path)
     replay.add_argument("output", type=Path, help="new workspace directory")
     replay.add_argument("--seed", type=int, help="require the recorded seed to match")
+    benchmark = commands.add_parser(
+        "benchmark-sweep", help="score the offline scripted benchmark"
+    )
+    benchmark.add_argument(
+        "output", type=Path, help="new benchmark workspace directory"
+    )
+    benchmark.add_argument(
+        "--revision", help="Git revision of the source used for this run"
+    )
+    benchmark.add_argument(
+        "--clean-source", action="store_true", help="record a clean source checkout"
+    )
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 0
+
+    if args.command == "benchmark-sweep":
+        try:
+            report = run_sweep(
+                args.output,
+                SweepPlan(revision=args.revision, dirty=not args.clean_source),
+            )
+        except (OSError, ValueError) as exc:
+            print(f"Benchmark failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"backend=scripted valid_runs={report.valid_runs} invalid_runs={report.invalid_runs}"
+        )
+        return int(bool(report.invalid_runs))
 
     if args.command in {"lab-run", "lab-replay"}:
         try:

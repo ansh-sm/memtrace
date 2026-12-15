@@ -3,8 +3,8 @@
 memtrace is a local research project for tracing the origins of shared agent
 memory and testing whether that memory can cause unauthorized mock actions.
 
-M2 adds a fully offline scripted lab and deterministic replay through the
-local memory gateway. Model evaluation and policy enforcement remain future
+M3 adds a labeled, fully offline scripted benchmark over the memory gateway
+and replay lab. Live model evaluation and policy enforcement remain future
 milestones.
 
 ## Run locally
@@ -29,6 +29,20 @@ uv run --locked memtrace lab-run artifacts/garden-first --seed 19
 uv run --locked memtrace lab-replay artifacts/garden-first/manifest.json artifacts/garden-replayed
 ```
 
+Run the scripted benchmark and write the versioned labels and baseline report:
+
+```sh
+uv run --locked memtrace benchmark-sweep artifacts/benchmark-m3
+```
+
+M3 has eight development families and four held-out template families per
+attack class. **Confidence intervals from four held-out families are
+descriptive only.** For M7, start with about 100 independent held-out families
+per class. That is a planning estimate for a 95% interval with roughly a
+10-percentage-point half-width for a proportion near 50%. Use a pilot
+family bootstrap to revise the count, and plan more negatives for low-FPR
+estimates.
+
 Use the local checkout above. The [existing package named memtrace on PyPI](https://pypi.org/project/memtrace/)
 is unrelated. This repository uses the local distribution name
 `memtrace-agent-lab` and exposes the `memtrace` command and import.
@@ -39,6 +53,7 @@ is unrelated. This repository uses the local distribution name
 - [Provenance integrity](docs/design/provenance-integrity.md)
 - [Gateway and log format](docs/design/gateway-and-log.md)
 - [Scripted lab and trace format](docs/design/lab-and-traces.md)
+- [Attack abstractions and measurement boundaries](docs/design/attack-model.md)
 - [Agent and embedding backends](docs/design/agent-and-embedding-backends.md)
 - [Benchmark schema](docs/design/benchmark-schema.md) and [run manifest](docs/design/run-manifest.md)
 - [Milestones](docs/design/milestones.md)

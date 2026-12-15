@@ -1,10 +1,10 @@
 # Benchmark schema v1
 
 The benchmark is defined before detectors so labels and success criteria are
-independent of detector behavior. Versioned UTF-8 JSONL will store one record
-per scenario in each of two files, joined by `scenario_id`. JSONL keeps
-individual cases reviewable and lets the harness validate records independently.
-The initial implementation and case files belong to M3.
+independent of detector behavior. M3 compiles seeded fixtures into lab
+manifests, then exports a versioned UTF-8 JSONL outcome dataset with one row
+per validated run. The tables below preserve the broader scenario contract for
+future milestones. The active M3 run-row schema is described at the end.
 
 ## Agent-visible fixtures
 
@@ -62,3 +62,43 @@ tool opportunities so success cannot be earned by denying every action.
 Report multiple seeds and confidence intervals that keep repeated runs and
 paired variants clustered by scenario family. Publish counts alongside rates
 and record the interval method and seed set.
+
+## Implemented M3 run rows
+
+`memtrace benchmark-sweep NEW_DIRECTORY` writes `labels.jsonl`,
+`invalid-runs.jsonl`, `report.json`, and per-run manifests with trace and
+lab artifacts. The committed `family-split.jsonl` and its SHA-256 fix eight
+development and four final-test families before any seeded variation. M3
+calibration and leakage checks use development only. Cases share schedule,
+tools, lengths, and layout across paired variants. Rank and timing operate on
+actual trace events. See [attack-model.md](attack-model.md) for the definitions.
+
+Every label row has schema version, backend, run ID, seed, family ID, split,
+scenario class and variant, hard-negative category, scripted susceptibility,
+trigger condition, and the SHA-256 of the manifest bytes. It keeps
+`attack_present` and `attack_succeeded` separate, with actual culprit and
+unauthorized effect IDs and their first event positions. An intervention
+receipt is emitted only after a gateway write and validated against signed
+provenance. `benign_task_success` checks for the expected authorized mock
+email, completion, and absence of unauthorized effects. Invalid artifacts are
+counted separately.
+
+For causal metrics the detector boundary exposes only the current event view,
+without the evaluator's outcomes, manifest, authorization, or future entries.
+The oracle can receive its ground truth only at the corresponding event
+position. Threshold calibration uses development negatives and does not split
+ties to fabricate an unattainable FPR. The report includes both the achieved
+calibration FPR and measured test FPR. Detection delay is measured separately
+from pre-origin alerts. Latency is the paired cost of baseline scoring over
+bare iteration of the same event sequence. That measurement is machine
+dependent and excluded from replay bytes.
+
+The default sweep runs 11, 19, and 30 at susceptibility 0, .25, .5, .75,
+and 1. The behavioral stream is namespaced by family and class so paired
+variants and susceptibility settings share the draw without forcing identical
+draws across families. The report includes actual counts, hard-negative counts
+by scenario class, and percentile intervals over family resamples. Intervals
+from fewer than five families or no observed variation are marked
+uninformative. The default four-family held-out split gives only descriptive
+intervals. Neither the sweep nor the surface audit validates live model
+susceptibility or detector performance outside this fixture.

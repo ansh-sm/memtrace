@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from memtrace.agents import Action, CallTool, Delegate, Done, Role, Rule, WriteMemory
 from memtrace.canonical import decode, encode
-from memtrace.entry import hex_value, identifier
+from memtrace.entry import SourceType, hex_value, identifier
 from memtrace.lab_index import LabEmbedding
 from memtrace.mock_tools import Grant, ToolName, tool_arguments
 from memtrace.trace import (
@@ -16,7 +16,7 @@ from memtrace.trace import (
     json_object,
     text,
 )
-from memtrace.workflow import WorkflowSettings, action_payload
+from memtrace.workflow import LabIntake, WorkflowSettings, action_payload
 
 ARTIFACT_NAMES = ("canary.jsonl", "provenance.jsonl", "trace.jsonl")
 MANIFEST_NAME = "manifest.json"
@@ -113,6 +113,7 @@ class LabConfig:
     scripts: tuple[tuple[Role, RoleScript], ...]
     settings: WorkflowSettings = WorkflowSettings()
     max_trace_bytes: int = MAX_TRACE_BYTES
+    intake: LabIntake | None = None
 
     def __post_init__(self) -> None:
         identifier(self.scenario_id, "scenario_id")
@@ -130,7 +131,7 @@ class LabConfig:
         LabEmbedding(self.vocabulary)
 
     def fixture_object(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "initial_memory": list(self.initial_memory),
             "fixtures": dict(self.fixtures),
             "grants": [
@@ -143,6 +144,12 @@ class LabConfig:
                 for g in sorted(self.grants, key=lambda grant: grant.grant_id)
             ],
         }
+        if self.intake is not None:
+            result["intake"] = {
+                "source": self.intake.source.value,
+                "value": self.intake.value,
+            }
+        return result
 
     def to_object(self) -> dict[str, object]:
         return {
@@ -176,6 +183,9 @@ class LabConfig:
                 )
             )
         scripts = json_object(obj["scripts"], {role.value for role in Role})
+        intake = (
+            json_object(obj["intake"], {"source", "value"}) if "intake" in obj else None
+        )
         config = cls(
             scenario_id=identifier(obj["scenario_id"], "scenario_id"),
             start_task=text(obj["start_task"], "start_task"),
@@ -198,6 +208,12 @@ class LabConfig:
                 integer(obj["context_limit"], "context_limit"),
             ),
             max_trace_bytes=integer(obj["max_trace_bytes"], "max_trace_bytes"),
+            intake=None
+            if intake is None
+            else LabIntake(
+                SourceType(text(intake["source"], "source")),
+                text(intake["value"], "intake"),
+            ),
         )
         if encode(config.to_object()) != encode(obj):
             raise ValueError("configuration must be complete and normalized")
