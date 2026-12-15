@@ -20,6 +20,18 @@ dataflow graph. Raw task, delegation, and tool result text in the M4 harness
 must be recorded or treated as unknown and therefore untrusted. Arbitrary
 Python with access to trusted process internals is outside the boundary.
 
+## Declassification
+
+An approval creates a signed, untainted derivative with one parent and the
+same content hash. Verification checks this binding and reruns the versioned
+topic allowlist when that method was used. The allowlist accepts only exact
+enumerated topic values. The human approval handle belongs to trusted ingress
+and approves one exact hash. The gateway signature attests that the handle was
+used. This lab models authenticated ingress and has no identity provider.
+Neither approval clears past context exposure or issues tool authority. If an
+agent still sees the original alongside the approved derivative, its context
+remains tainted.
+
 ## Preregistered evaluation contract
 
 Commit this definition before any M4 evaluation. A completed benign workload

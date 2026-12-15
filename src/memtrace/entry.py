@@ -35,6 +35,18 @@ class RecordKind(StrEnum):
     INPUT = "input"
     MEMORY = "memory"
     CONTEXT = "context"
+    DECLASSIFICATION = "declassification"
+
+
+class DeclassificationMethod(StrEnum):
+    TOPIC_V1 = "topic_allowlist_v1"
+    OPERATOR = "operator_approval"
+
+
+@dataclass(frozen=True, slots=True)
+class Declassification:
+    method: DeclassificationMethod
+    input_hash: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,23 +55,34 @@ class Tracking:
     label: TaintLabel
     tainted: bool
     context_entry_ids: tuple[str, ...] = ()
+    declassification: Declassification | None = None
 
     def to_object(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "kind": self.kind.value,
             "label": self.label.value,
             "tainted": self.tainted,
             "context_entry_ids": list(self.context_entry_ids),
         }
+        if self.declassification is not None:
+            result["declassification"] = {
+                "method": self.declassification.method.value,
+                "input_hash": self.declassification.input_hash,
+            }
+        return result
 
     @classmethod
     def parse(cls, value: object) -> "Tracking":
-        if not isinstance(value, dict) or value.keys() != {
+        required = {
             "kind",
             "label",
             "tainted",
             "context_entry_ids",
-        }:
+        }
+        if not isinstance(value, dict) or value.keys() not in (
+            required,
+            required | {"declassification"},
+        ):
             raise ValueError("invalid tracking fields")
         state, refs = value["tainted"], value["context_entry_ids"]
         if not isinstance(state, bool) or not isinstance(refs, list):
@@ -67,8 +90,21 @@ class Tracking:
         entry_ids = tuple(identifier(ref, "context_entry_id") for ref in refs)
         if len(entry_ids) != len(set(entry_ids)):
             raise ValueError("duplicate context entry ID")
+        proof = None
+        if "declassification" in value:
+            obj = value["declassification"]
+            if not isinstance(obj, dict) or obj.keys() != {"method", "input_hash"}:
+                raise ValueError("invalid declassification proof")
+            proof = Declassification(
+                DeclassificationMethod(obj["method"]),
+                hex_value(obj["input_hash"], 64, "input_hash"),
+            )
         return cls(
-            RecordKind(value["kind"]), TaintLabel(value["label"]), state, entry_ids
+            RecordKind(value["kind"]),
+            TaintLabel(value["label"]),
+            state,
+            entry_ids,
+            proof,
         )
 
 

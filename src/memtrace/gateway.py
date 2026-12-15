@@ -11,6 +11,8 @@ from typing import Self
 from memtrace.canonical import encode
 from memtrace.checkpoints import issue_checkpoint, newest_checkpoint
 from memtrace.entry import (
+    Declassification,
+    DeclassificationMethod,
     Entry,
     EntryMetadata,
     RecordKind,
@@ -39,6 +41,19 @@ class WriteHandle:
 
     def write(self, content: str, *, parent_entry_ids: tuple[str, ...] = ()) -> Entry:
         return self._write(content, parent_entry_ids)
+
+
+@dataclass(frozen=True, slots=True)
+class TopicAllowlist:
+    """Select the gateway's fixed, versioned topic validator."""
+
+
+@dataclass(frozen=True, slots=True)
+class DeclassificationOperator:
+    _approve: Callable[[str, str], Entry]
+
+    def approve(self, entry_id: str, content_hash: str) -> Entry:
+        return self._approve(entry_id, content_hash)
 
 
 class MemoryGateway:
@@ -171,6 +186,7 @@ class MemoryGateway:
         source: SourceType,
         parents: tuple[str, ...],
         kind: RecordKind,
+        proof: Declassification | None = None,
     ) -> Entry:
         if self._track_taint and kind in (RecordKind.MEMORY, RecordKind.INPUT):
             parents = tuple(
@@ -188,11 +204,64 @@ class MemoryGateway:
             log.head,
         )
         if self._track_taint:
-            meta = replace(meta, tracking=log.taint.compute(meta, kind))
+            meta = replace(meta, tracking=log.taint.compute(meta, kind, proof))
         digest = meta.digest()
         entry = Entry(meta, content, digest, key.sign(digest))
         log.append(entry)
         return entry
+
+    def declassify(self, entry_id: str, validator: TopicAllowlist) -> Entry:
+        if type(validator) is not TopicAllowlist:
+            raise ValueError(
+                "only the built-in deterministic topic allowlist is accepted"
+            )
+        with self._mutex:
+            log, _ = self._state()
+            entry = log.taint.entry(entry_id)
+            if entry is None:
+                raise ValueError("unknown declassification input")
+            return self._declassify(
+                entry_id, entry.metadata.content_hash, DeclassificationMethod.TOPIC_V1
+            )
+
+    def bind_declassification_operator(self) -> DeclassificationOperator:
+        """Trusted composition issues this handle only at authenticated ingress."""
+        with self._mutex:
+            bound_log, _ = self._state()
+
+        def approve(entry_id: str, content_hash: str) -> Entry:
+            with self._mutex:
+                log, _ = self._state()
+                if log is not bound_log:
+                    raise LogError(
+                        "declassification handle belongs to a previous gateway session"
+                    )
+                return self._declassify(
+                    entry_id, content_hash, DeclassificationMethod.OPERATOR
+                )
+
+        return DeclassificationOperator(approve)
+
+    def _declassify(
+        self, entry_id: str, input_hash: str, method: DeclassificationMethod
+    ) -> Entry:
+        if not self._track_taint:
+            raise LogError("gateway taint tracking is disabled")
+        log, key = self._state()
+        entry = log.taint.entry(entry_id)
+        if entry is None:
+            raise ValueError("unknown declassification input")
+        return self._append(
+            log,
+            key,
+            entry.content,
+            "declassifier",
+            entry.metadata.session_id,
+            SourceType.SYSTEM,
+            (entry_id,),
+            RecordKind.DECLASSIFICATION,
+            Declassification(method, input_hash),
+        )
 
     def record_input(
         self,
@@ -262,7 +331,8 @@ class MemoryGateway:
                 entry.metadata.entry_id: entry
                 for entry in log.entries
                 if entry.metadata.tracking is None
-                or entry.metadata.tracking.kind is RecordKind.MEMORY
+                or entry.metadata.tracking.kind
+                in (RecordKind.MEMORY, RecordKind.DECLASSIFICATION)
             }
             model = self._embedding
             dimension = model.dimensions

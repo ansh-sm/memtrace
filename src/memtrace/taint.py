@@ -1,6 +1,8 @@
 """Deterministic reconstruction of signed gateway exposure and taint."""
 
 from memtrace.entry import (
+    Declassification,
+    DeclassificationMethod,
     Entry,
     EntryMetadata,
     RecordKind,
@@ -8,6 +10,8 @@ from memtrace.entry import (
     TaintLabel,
     Tracking,
 )
+
+_TOPICS_V1 = frozenset({"topic=fern", "topic=sage", "topic=moss"})
 
 
 class TaintState:
@@ -42,9 +46,37 @@ class TaintState:
             ):
                 raise ValueError("unknown or non-memory context entry")
 
-    def compute(self, meta: EntryMetadata, kind: RecordKind) -> Tracking:
+    def compute(
+        self,
+        meta: EntryMetadata,
+        kind: RecordKind,
+        proof: Declassification | None = None,
+    ) -> Tracking:
         refs = meta.parent_entry_ids
         self.assert_memory(refs)
+        if kind is RecordKind.DECLASSIFICATION:
+            if (
+                proof is None
+                or len(refs) != 1
+                or meta.source_type is not SourceType.SYSTEM
+            ):
+                raise ValueError("invalid declassification authorization or lineage")
+            parent = self._entries[refs[0]]
+            if (
+                parent.metadata.content_hash != proof.input_hash
+                or meta.content_hash != proof.input_hash
+            ):
+                raise ValueError(
+                    "declassification does not match the approved content hash"
+                )
+            if (
+                proof.method is DeclassificationMethod.TOPIC_V1
+                and parent.content not in _TOPICS_V1
+            ):
+                raise ValueError("entry is outside the topic allowlist")
+            return Tracking(kind, TaintLabel.DERIVED, False, declassification=proof)
+        if proof is not None:
+            raise ValueError("unexpected declassification proof")
         inherited = any(self.is_tainted(ref) for ref in refs)
         context = self.exposed(meta.writer_agent, meta.session_id)
         if kind is RecordKind.CONTEXT:
@@ -83,7 +115,7 @@ class TaintState:
             return
         if tracking.kind is RecordKind.CONTEXT and entry.content:
             raise ValueError("context record must not contain memory content")
-        if self.compute(meta, tracking.kind) != tracking:
+        if self.compute(meta, tracking.kind, tracking.declassification) != tracking:
             raise ValueError("taint label or context evidence mismatch")
 
     def accept(self, entry: Entry) -> None:
