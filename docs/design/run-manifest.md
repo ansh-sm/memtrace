@@ -5,6 +5,10 @@ artifacts needed to reproduce or audit its results. Keep deterministic replay
 identity separate from descriptive run metadata. Timestamps and IDs can
 identify outputs without changing hosted cache identity.
 
+M2 implements the [scripted-lab subset](lab-and-traces.md#manifest-and-replay).
+The only dataset it handles is the embedded synthetic fixture, and the hosted
+section is always null.
+
 | Field | Required contents |
 | --- | --- |
 | `schema_version`, `run_id` | Version integer (`1`) and unique run identifier. |

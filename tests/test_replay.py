@@ -58,6 +58,9 @@ def test_fresh_workspaces_replay_all_artifact_bytes_with_sockets_blocked(
         "getaddrinfo",
         "gethostbyname",
         "gethostbyname_ex",
+        "gethostbyaddr",
+        "gethostname",
+        "getfqdn",
         "getnameinfo",
     ):
         monkeypatch.setattr(socket, name, deny)
