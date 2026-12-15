@@ -28,7 +28,8 @@ jobs:
       - run: uv run --locked ruff format --check .
       - run: uv run --locked ruff check .
       - run: uv run --locked mypy --strict
-      - run: uv run --locked pytest
+      - name: Run tests including the cross-platform lab golden
+        run: uv run --locked pytest
 
   secret-scan:
     runs-on: ubuntu-latest

@@ -7,7 +7,6 @@ from pathlib import Path
 from threading import RLock
 from types import TracebackType
 from typing import Self
-from uuid import uuid4
 
 from memtrace.canonical import encode
 from memtrace.checkpoints import issue_checkpoint, newest_checkpoint
@@ -20,7 +19,8 @@ from memtrace.entry import (
     now_utc,
 )
 from memtrace.log import AnchorCheck, LogError, ProvenanceLog
-from memtrace.signing import GatewayKey, PublicVerifier, default_key_path
+from memtrace.runtime import Clock, IdGenerator, random_entry_id
+from memtrace.signing import GatewayKey, LabKey, PublicVerifier, default_key_path
 from memtrace.vectors import Embedding, SQLiteVectorStore, VectorStore, normalize
 
 
@@ -50,6 +50,9 @@ class MemoryGateway:
         index: VectorStore,
         key_path: Path | None = None,
         checkpoints: Path | None = None,
+        clock: Clock = now_utc,
+        id_generator: IdGenerator = random_entry_id,
+        lab_key: LabKey | None = None,
     ) -> None:
         self._log_path = log_path.resolve()
         self._log_id = identifier(log_id, "log_id")
@@ -57,9 +60,20 @@ class MemoryGateway:
         self._checkpoint_dir = checkpoints
         self._embedding = embedding
         self._index = index
+        self._clock = clock
+        self._id_generator = id_generator
+        self._lab_key = lab_key
+        if lab_key is not None and (
+            not isinstance(lab_key, LabKey)
+            or key_path is not None
+            or checkpoints is not None
+        ):
+            raise LogError(
+                "a lab signer cannot use an operator key path or checkpoint archive"
+            )
         self._mutex = RLock()
         self._log: ProvenanceLog | None = None
-        self._key: GatewayKey | None = None
+        self._key: GatewayKey | LabKey | None = None
         secret_path = (
             key_path if key_path is not None else default_key_path()
         ).resolve()
@@ -82,7 +96,11 @@ class MemoryGateway:
         with self._mutex:
             if self._log is not None:
                 raise LogError("gateway is already open")
-            key = GatewayKey.load(self._key_path)
+            key = (
+                self._lab_key
+                if self._lab_key is not None
+                else GatewayKey.load(self._key_path)
+            )
             verifier = PublicVerifier(key.public_hex)
             anchor_check: AnchorCheck | None = None
             checkpoint_dir = self._checkpoint_dir
@@ -101,11 +119,12 @@ class MemoryGateway:
                 self._log_id,
                 verifier.check_entry,
                 anchor_check=anchor_check,
+                clock=self._clock,
             ).__enter__()
             self._key = key
             return self
 
-    def _state(self) -> tuple[ProvenanceLog, GatewayKey]:
+    def _state(self) -> tuple[ProvenanceLog, GatewayKey | LabKey]:
         if self._log is None or self._key is None:
             raise LogError("gateway is closed")
         return self._log, self._key
@@ -128,13 +147,13 @@ class MemoryGateway:
                     raise LogError("write handle belongs to a previous gateway session")
                 meta = EntryMetadata(
                     log.log_id,
-                    uuid4().hex,
+                    self._id_generator(),
                     content_digest(content),
                     writer_agent,
                     session_id,
                     channel,
                     parents,
-                    now_utc(),
+                    self._clock(),
                     log.head,
                 )
                 digest = meta.digest()
@@ -147,6 +166,8 @@ class MemoryGateway:
     def checkpoint(self, directory: Path) -> Path:
         with self._mutex:
             log, key = self._state()
+            if isinstance(key, LabKey):
+                raise LogError("public lab keys cannot issue operator checkpoints")
             return issue_checkpoint(
                 self._log_path, directory, self._log_id, log.entries, key
             )

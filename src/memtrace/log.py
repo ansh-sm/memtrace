@@ -11,6 +11,7 @@ from typing import BinaryIO, Self
 
 from memtrace.canonical import encode
 from memtrace.entry import Entry, content_digest, identifier, now_utc
+from memtrace.runtime import Clock
 
 if sys.platform == "win32":
     import msvcrt
@@ -151,12 +152,14 @@ class ProvenanceLog:
         *,
         anchor_check: AnchorCheck | None = None,
         file_factory: Callable[[BinaryIO], LogFile] = LogFile,
+        clock: Clock = now_utc,
     ) -> None:
         self.path = path.resolve()
         self.log_id = identifier(log_id, "log_id")
         self._signature_check = signature_check
         self._anchor_check = anchor_check
         self._file_factory = file_factory
+        self._clock = clock
         self._entries: list[Entry] = []
         self._ids: set[str] = set()
         self._stream: BinaryIO | None = None
@@ -184,7 +187,7 @@ class ProvenanceLog:
                 offset, fragment = partial
                 journal = self.path.with_name(self.path.name + ".recovery.jsonl")
                 event = {
-                    "timestamp": now_utc(),
+                    "timestamp": self._clock(),
                     "log_id": self.log_id,
                     "offset": offset,
                     "discarded_bytes": len(fragment),

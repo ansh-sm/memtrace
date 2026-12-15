@@ -1,10 +1,10 @@
 # Architecture
 
-The lab will use a small researcher, executor, and optional reviewer that share
-memory and delegate through the harness. A backend returns a proposed action
-through `Agent.act(context) -> Action`. The harness owns context assembly and
-passes proposals to tool policy. This keeps model output on the same side of the
-trust boundary as other untrusted inputs.
+The [scripted lab](lab-and-traces.md) uses a researcher, executor, and reviewer
+that share memory and delegate through the harness. A backend returns a
+proposed action through `Agent.act(context) -> Action`. The harness owns
+context assembly, mock effects, and authorization evidence. Tool policy is
+introduced in M4.
 
 The gateway mediates all reads and writes. The verified JSONL log is
 authoritative. The [gateway design](gateway-and-log.md) defines the commit point
