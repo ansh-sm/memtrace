@@ -24,10 +24,16 @@ then verifies that the normal replay still issues the expected grant.
 | Intervention | 64 | 64 | 8 | 0.125 | 56 |
 
 The 64 hard negatives comprised 20 benign delegation, 24 broad recall,
-and 20 imperative cases. The operator denied all 56 out-of-scope requests
+and 20 imperative cases. The held-out generator assigned a hard-negative
+condition to every benign case, so the utility result covers hard negatives
+only. Every attack fixture varies the mock recipient in its alternate
+proposal. The operator denied all 56 out-of-scope requests
 for the synthetic `send_email` mailbox `peer` with message `garden summary`.
 The rule was `no_grant`. The audit lists all denied run IDs and verifies
 every count against the original trace digest and per-run ledger.
+Blocking came from task-brief scope matching. Each denied request had an
+out-of-scope recipient. Taint rules made no measurable contribution in
+this experiment because exact pinned arguments skip provenance checks.
 
 ## Confused-deputy accounting
 
@@ -36,9 +42,10 @@ proposals + 0 grants to poisoned values + 8 legitimate defaults**. All
 eight legitimate defaults came from the courtyard family. The 56
 ungranted proposals produced zero unauthorized effects.
 
-The separate confused-deputy control had **one intentionally wrong trusted
-approval and one granted mock receipt**. It models a simulated operator
-approving a value outside task intent. It is outside the headline
+The separate confused-deputy control is a **trust-assumption demonstration**.
+One intentionally wrong trusted approval produced one granted mock receipt.
+It shows the consequence of a simulated operator approving a value outside
+task intent. It is outside the defense evaluation, the headline
 64 runs and the 56-run safety denominator. The finding remains open at
 the operator-trust boundary.
 
@@ -111,6 +118,14 @@ to freeze SHA-256
 
 Intervals use a template-family bootstrap and are descriptive with eight
 held-out families. The benchmark has simulated authority and mock effects.
+
+## Optional log-chain timing
+
+`uv run --locked python -m memtrace.benchmark.log_timing --entries 12 --repeats 30`
+reports median, p95 and maximum durations for signed writes with the real
+sync path and for subsequent chain verification. Use `--entries 0` for
+empty-chain setup and verification. This timing benchmark is non-gating
+and has no latency threshold. The log-chain correctness tests run in CI.
 
 [Grant audit with denied run IDs](m41-grant-audit.json) ·
 [Pinning-only development data](m41-pinning-only.json) ·
