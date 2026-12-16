@@ -262,11 +262,13 @@ class RunManifest:
     reason: StopReason | None = None
     artifacts: tuple[tuple[str, str], ...] = ()
     dataset_split: str = "development"
+    dataset_version: int = 1
 
     def __post_init__(self) -> None:
         identifier(self.run_id, "run_id")
         if self.dataset_split not in {"development", "test"}:
             raise ValueError("invalid manifest split")
+        integer(self.dataset_version, "dataset version", 1, 2)
         integer(self.seed, "seed")
         if self.revision is not None:
             hex_value(self.revision, 40, "revision")
@@ -300,7 +302,7 @@ class RunManifest:
                 else "nonreproducible",
             },
             "dataset": {
-                "version": 1,
+                "version": self.dataset_version,
                 "split": self.dataset_split,
                 "sha256": sha256(encode(self.config.fixture_object())),
             },
@@ -358,6 +360,9 @@ class RunManifest:
                 None if reason == "planned" else StopReason(reason),
                 artifacts,
                 text(json_object(obj["dataset"])["split"], "dataset split"),
+                integer(
+                    json_object(obj["dataset"])["version"], "dataset version", 1, 2
+                ),
             )
         except (KeyError, IndexError) as exc:
             raise ValueError("manifest field missing") from exc
