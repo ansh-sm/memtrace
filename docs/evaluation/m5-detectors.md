@@ -1,5 +1,8 @@
 # M5 retrieval detector evaluation
 
+See the [diagnostic follow-up](m5-diagnosis.md) for the baseline controls,
+raw score distributions, calibration and frozen narrower D1 result.
+
 **C1 was not met.** D2 and D3 tied the streaming surface baseline at zero
 held-out TPR and FPR. Their paired TPR difference was 0 percentage points
 with a descriptive interval of [0, 0] for each backend. **C2 was

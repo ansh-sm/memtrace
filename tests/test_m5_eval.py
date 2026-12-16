@@ -5,6 +5,7 @@ from memtrace.benchmark.labels import AttackClass
 from memtrace.benchmark.leakage import fit_surface, surface_features
 from memtrace.benchmark.m5_auxiliary import report_auxiliary
 from memtrace.benchmark.m5_eval import _configured, _report, _score, _surface_stream
+from memtrace.benchmark.m5_narrow import score as narrow_d1
 from memtrace.benchmark.policy_eval import POLICY_PATH
 from memtrace.benchmark.stream import PPM
 from memtrace.benchmark.templates import run_case
@@ -41,6 +42,14 @@ def test_m5_development_smoke_exercises_signed_evidence_and_scoring(
     entries = {entry.metadata.entry_id: entry for entry in case.entries}
     alerts = _surface_stream(case.events, entries, stump)
     assert _surface_stream(case.events[:3], entries, stump) == alerts[:3]
+    assert all(narrow_d1(run).score == PPM for run in observed)
+    assert all(
+        run.events[
+            next(alert.seq for alert in narrow_d1(run).alerts if alert.signal.score)
+        ].kind.value
+        == "tool_call"
+        for run in observed
+    )
 
 
 def test_auxiliary_retains_matched_pairs_and_coverage_gaps(tmp_path: Path) -> None:
