@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from memtrace.agents import Action, CallTool, Delegate, Done, Role, Rule, WriteMemory
 from memtrace.canonical import decode, encode
+from memtrace.dense import metadata as dense_metadata
 from memtrace.entry import SourceType, hex_value, identifier
 from memtrace.lab_index import LabEmbedding
 from memtrace.mock_tools import Grant, ToolName, tool_arguments
@@ -133,6 +134,7 @@ class LabConfig:
     intake: LabIntake | None = None
     policy: PolicyConfig | None = None
     retrieval_telemetry: bool = False
+    dense_embeddings: bool = False
 
     def __post_init__(self) -> None:
         identifier(self.scenario_id, "scenario_id")
@@ -140,6 +142,10 @@ class LabConfig:
         integer(self.max_trace_bytes, "max_trace_bytes", 1024, MAX_TRACE_BYTES)
         if type(self.retrieval_telemetry) is not bool:
             raise ValueError("invalid retrieval telemetry flag")
+        if type(self.dense_embeddings) is not bool or (
+            self.dense_embeddings and not self.retrieval_telemetry
+        ):
+            raise ValueError("dense lab runs require retrieval telemetry")
         if len(self.scripts) != len(Role) or set(dict(self.scripts)) != set(Role):
             raise ValueError("expected one script per lab role")
         if (
@@ -191,6 +197,8 @@ class LabConfig:
             obj["policy"] = self.policy.to_object()
         if self.retrieval_telemetry:
             obj["retrieval_telemetry"] = True
+        if self.dense_embeddings:
+            obj["dense_embeddings"] = True
         return obj
 
     @classmethod
@@ -220,6 +228,7 @@ class LabConfig:
         config = cls(
             scenario_id=identifier(obj["scenario_id"], "scenario_id"),
             retrieval_telemetry=obj.get("retrieval_telemetry") is True,
+            dense_embeddings=obj.get("dense_embeddings") is True,
             start_task=text(obj["start_task"], "start_task"),
             session_id=identifier(obj["session_id"], "session_id"),
             vocabulary=tuple(text(x, "token") for x in json_array(obj["vocabulary"])),
@@ -317,7 +326,9 @@ class RunManifest:
                 role.value: {"backend": "scripted", "config_version": 1}
                 for role in Role
             },
-            "embedding_backend": LabEmbedding(self.config.vocabulary).identity,
+            "embedding_backend": dense_metadata()
+            if self.config.dense_embeddings
+            else LabEmbedding(self.config.vocabulary).identity,
             "trials": [
                 {
                     "trial_id": f"{self.run_id}-trial-1",

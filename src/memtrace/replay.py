@@ -8,6 +8,7 @@ from random import Random
 
 from memtrace.agents import ScriptedAgent
 from memtrace.canonical import encode
+from memtrace.dense import configured_minilm
 from memtrace.dispatch import ToolDispatcher
 from memtrace.entry import Entry
 from memtrace.gateway import MemoryGateway
@@ -18,6 +19,7 @@ from memtrace.policy import ToolPolicy
 from memtrace.runtime import LogicalClock, SeededIdGenerator
 from memtrace.signing import LabKey, default_key_path
 from memtrace.trace import TraceWriter
+from memtrace.vectors import Embedding, InMemoryVectorStore, VectorStore
 from memtrace.verify import verify_log
 from memtrace.workflow import Profile, run_workflow
 
@@ -33,11 +35,16 @@ def run_lab(
     destination = destination.resolve()
     if destination.is_relative_to(default_key_path().resolve().parent):
         raise ValueError("lab workspace must be outside the operator key directory")
+    config = manifest.config
+    embedding: Embedding
+    index: VectorStore
+    if config.dense_embeddings:
+        embedding, index = configured_minilm(), InMemoryVectorStore()
+    else:
+        embedding, index = LabEmbedding(config.vocabulary), LabIndex()
     destination.mkdir()
     log_path = destination / "provenance.jsonl"
     key = LabKey(manifest.seed)
-    config = manifest.config
-    embedding = LabEmbedding(config.vocabulary)
     profiles = {
         role: Profile(
             ScriptedAgent(
@@ -65,7 +72,7 @@ def run_lab(
         log_path,
         log_id=manifest.run_id,
         embedding=embedding,
-        index=LabIndex(),
+        index=index,
         clock=LogicalClock(),
         id_generator=SeededIdGenerator(manifest.seed),
         lab_key=key,
