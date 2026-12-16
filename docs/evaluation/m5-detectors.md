@@ -3,6 +3,23 @@
 See the [diagnostic follow-up](m5-diagnosis.md) for the baseline controls,
 raw score distributions, calibration and frozen narrower D1 result.
 
+## Findings
+
+- **Policy v1 was equivalent to deny-all on benign utility.** It achieved
+  0/48 benign successes at each M4 held-out susceptibility level. M4.1 is
+  next and addresses that utility loss. [M4 evaluation](m4-policy.md)
+- **D1 flagged every run.** The rule flagged 96/96 attacks and 96/96 benign
+  runs per backend, so its flag carried no information about the label on
+  this benchmark.
+- **D2, D3, and the streaming surface baseline were at chance.** Held-out
+  ROC AUC was 0.5000 except for the dense surface baseline, which was 0.4948.
+  ScriptedAgent follows predefined rules. The matched fixtures preserve
+  the measured retrieval geometry across labels, producing identical D3
+  score distributions. D2 scores were constant, and surface features
+  gave a chance-level separation. These are properties of the scripted
+  lab. The usefulness of the signals on real LLM agents remains untested.
+  [Full ROC results](m5-roc.md)
+
 **C1 was not met.** D2 and D3 tied the streaming surface baseline at zero
 held-out TPR and FPR. Their paired TPR difference was 0 percentage points
 with a descriptive interval of [0, 0] for each backend. **C2 was

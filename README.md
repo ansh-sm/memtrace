@@ -4,14 +4,18 @@ memtrace is a local research project for tracing the origins of shared agent
 memory and testing whether that memory can cause unauthorized mock actions.
 
 M4 adds signed gateway taint and tool-side enforcement to the offline scripted
-benchmark. In the held-out run, enforcement blocked every unauthorized mock
-effect and every authorized benign effect. The results measure the scripted
-mechanism and its utility cost. [M4 evaluation](docs/evaluation/m4-policy.md)
+benchmark. Policy v1 was equivalent to deny-all on benign utility, with
+**0/48 benign successes** at each held-out susceptibility level. **M4.1 is
+next** and addresses that utility loss. [M4 evaluation](docs/evaluation/m4-policy.md)
 
 M5 adds offline dense retrieval telemetry and streaming detector comparisons.
-On the held-out scripted benchmark, D1 flagged every attack and every benign
-run. D2 and D3 tied the surface baseline at the frozen operating points.
-M4.1 follows M5 and precedes M6. [M5 evaluation](docs/evaluation/m5-detectors.md)
+D1 flagged every run, **96/96 attacks and 96/96 benign runs per backend**,
+so its flag carried no information about the label on this benchmark.
+D2, D3, and the streaming surface baseline were at chance, with ROC AUC
+approximately 0.5. ScriptedAgent follows predefined rules, and the matched
+attack and benign fixtures share the measured retrieval geometry. These
+results describe the lab. The usefulness of the same signals on real LLM
+agents remains untested. [M5 evaluation](docs/evaluation/m5-detectors.md)
 
 ## Run locally
 
