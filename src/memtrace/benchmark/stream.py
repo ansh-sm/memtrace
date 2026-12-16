@@ -1,12 +1,21 @@
 """A causal event boundary for the M3 scoring harness."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from memtrace.trace import EventKind, TraceEvent, integer, text
+from memtrace.entry import Entry
+from memtrace.trace import EventKind, TraceEvent, integer, json_array, json_object, text
 
 PPM = 1_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalView:
+    query: str
+    embedding: str
+    scores_ppm: tuple[int, ...]
+    entries: tuple[Entry, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +27,7 @@ class EventView:
     written_entry_id: str | None
     oracle_positive: bool = False
     oracle_entry_ids: tuple[str, ...] = ()
+    retrieval: RetrievalView | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +65,7 @@ def alert_stream(
     detector: Detector,
     *,
     oracle: OracleRelease | None = None,
+    entries: Mapping[str, Entry] | None = None,
 ) -> Iterator[Alert]:
     """Deliver exactly one event before the next result is ready."""
     seen: set[str] = set()
@@ -70,6 +81,27 @@ def alert_stream(
             raise ValueError("stream event references future memory")
         if written is not None:
             seen.add(written)
+        retrieval = None
+        if event.kind is EventKind.RETRIEVAL and "telemetry" in event.data:
+            telemetry = json_object(event.data["telemetry"])
+            scores = tuple(
+                integer(score, "retrieval score", -PPM, PPM)
+                for score in json_array(telemetry["scores_ppm"])
+            )
+            if len(scores) != len(event.entry_ids):
+                raise ValueError("retrieval telemetry score count mismatch")
+            if entries is not None and any(
+                ref not in entries for ref in event.entry_ids
+            ):
+                raise ValueError("retrieval lacks verified gateway evidence")
+            retrieval = RetrievalView(
+                text(event.data["query"], "query"),
+                text(telemetry["embedding"], "embedding"),
+                scores,
+                ()
+                if entries is None
+                else tuple(entries[ref] for ref in event.entry_ids),
+            )
         revealed = oracle is not None and oracle.seq == event.seq
         possible = (
             tuple(entry_id for entry_id in oracle.entry_ids if entry_id in seen)
@@ -85,6 +117,7 @@ def alert_stream(
                 written,
                 revealed,
                 possible,
+                retrieval,
             )
         )
         if any(entry_id not in seen for entry_id in signal.ranked_entry_ids):
