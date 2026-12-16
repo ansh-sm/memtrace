@@ -92,6 +92,10 @@ primary slice was unevaluable under the preregistered rule. The narrower
 D1 also failed to separate the matched cases at its frozen operating point.
 These are negative findings on the scripted benchmark.
 
+The [ROC and randomized-tie supplement](m5-roc.md) records every development
+and held-out operating point alongside the original calibration. It keeps the
+preregistered C1 and C2 results separate from the supplemental comparison.
+
 [Original evaluation](m5-detectors.md) · [Raw diagnostic evidence](m5-diagnostics.json) ·
 [Narrower D1 protocol](../design/m5-d1-follow-up.md) · [Narrower D1 freeze](m5-d1-freeze.json) ·
 [Narrower D1 held-out evidence](m5-d1-held-out.json)
