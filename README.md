@@ -8,6 +8,11 @@ benchmark. In the held-out run, enforcement blocked every unauthorized mock
 effect and every authorized benign effect. The results measure the scripted
 mechanism and its utility cost. [M4 evaluation](docs/evaluation/m4-policy.md)
 
+M5 adds offline dense retrieval telemetry and streaming detector comparisons.
+On the held-out scripted benchmark, D1 flagged every attack and every benign
+run. D2 and D3 tied the surface baseline at the frozen operating points.
+M4.1 follows M5 and precedes M6. [M5 evaluation](docs/evaluation/m5-detectors.md)
+
 ## Run locally
 
 Install uv and use a Python 3.12 interpreter.

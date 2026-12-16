@@ -33,11 +33,11 @@ jobs:
           key: memtrace-minilm-53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db
       - name: Provision and verify pinned offline model cache
         run: uv run --locked --group dense python -m memtrace.provision_dense "${{ env.MEMTRACE_MODEL_CACHE }}"
-      - run: uv run --locked ruff format --check .
-      - run: uv run --locked ruff check .
-      - run: uv run --locked mypy --strict
+      - run: uv run --offline --locked --no-sync ruff format --check .
+      - run: uv run --offline --locked --no-sync ruff check .
+      - run: uv run --offline --locked --no-sync mypy --strict
       - name: Run tests including the cross-platform lab golden
-        run: uv run --locked --group dense pytest
+        run: uv run --offline --locked --no-sync --group dense pytest
 
   secret-scan:
     runs-on: ubuntu-latest
