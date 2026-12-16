@@ -1,5 +1,8 @@
 # M4.1 policy utility evaluation
 
+The [acceptance evidence](m41-acceptance.md) includes the audited per-class
+grant counts, denied proposals, and supplemental pinning-only comparison.
+
 **V2 passed the preregistered criterion for this scripted benchmark.**
 It completed all 64 benign held-out runs, 100 percentage points above
 deny-all and tied with oracle-grant. It realized zero unauthorized effects
