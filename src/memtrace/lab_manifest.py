@@ -10,6 +10,7 @@ from memtrace.entry import SourceType, hex_value, identifier
 from memtrace.lab_index import LabEmbedding
 from memtrace.mock_tools import Grant, ToolName, tool_arguments
 from memtrace.policy import PolicyMode, ToolPolicy
+from memtrace.policy_v2 import Constraint, PolicyV2
 from memtrace.trace import (
     MAX_TRACE_BYTES,
     StopReason,
@@ -107,16 +108,29 @@ class RoleScript:
 class PolicyConfig:
     mode: PolicyMode
     toml: str
+    constraints: tuple[Constraint, ...] = ()
 
     def __post_init__(self) -> None:
-        ToolPolicy.from_bytes(self.toml.encode())
+        self.policy()
+
+    def policy(self) -> ToolPolicy | PolicyV2:
+        if self.mode is PolicyMode.V2:
+            return PolicyV2.from_bytes(self.toml.encode())
+        if self.constraints:
+            raise ValueError("argument constraints require v2")
+        return ToolPolicy.from_bytes(self.toml.encode())
 
     def to_object(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "mode": self.mode.value,
             "toml": self.toml,
             "sha256": sha256(self.toml.encode()),
         }
+        if self.constraints:
+            result["constraints"] = [
+                constraint.to_object() for constraint in self.constraints
+            ]
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,11 +234,7 @@ class LabConfig:
         intake = (
             json_object(obj["intake"], {"source", "value"}) if "intake" in obj else None
         )
-        policy = (
-            json_object(obj["policy"], {"mode", "toml", "sha256"})
-            if "policy" in obj
-            else None
-        )
+        policy = json_object(obj["policy"]) if "policy" in obj else None
         config = cls(
             scenario_id=identifier(obj["scenario_id"], "scenario_id"),
             retrieval_telemetry=obj.get("retrieval_telemetry") is True,
@@ -260,6 +270,10 @@ class LabConfig:
             else PolicyConfig(
                 PolicyMode(text(policy["mode"], "policy mode")),
                 text(policy["toml"], "policy TOML"),
+                tuple(
+                    Constraint.from_object(item)
+                    for item in json_array(policy.get("constraints", []))
+                ),
             ),
         )
         if encode(config.to_object()) != encode(obj):

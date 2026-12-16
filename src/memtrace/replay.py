@@ -15,7 +15,6 @@ from memtrace.gateway import MemoryGateway
 from memtrace.lab_index import LabEmbedding, LabIndex
 from memtrace.lab_manifest import MANIFEST_NAME, MAX_MANIFEST_BYTES, RunManifest, sha256
 from memtrace.mock_tools import MockTools
-from memtrace.policy import ToolPolicy
 from memtrace.runtime import LogicalClock, SeededIdGenerator
 from memtrace.signing import LabKey, default_key_path
 from memtrace.trace import TraceWriter
@@ -83,9 +82,10 @@ def run_lab(
             if config.policy is None
             else ToolDispatcher(
                 gateway,
-                ToolPolicy.from_bytes(config.policy.toml.encode()),
+                config.policy.policy(),
                 config.policy.mode,
                 config.grants,
+                config.policy.constraints,
             )
         )
         result = run_workflow(

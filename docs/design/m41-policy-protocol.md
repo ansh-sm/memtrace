@@ -32,3 +32,10 @@ for M4.1. Cross family with the four existing inert scenario classes,
 seeds 11 and 19, both variants, and full scripted susceptibility.
 This keeps eight independent held-out families and 64 runs per label
 per policy. Report the hard-negative categories separately.
+
+Before any v2 execution, freeze policy SHA-256
+`64505361f72a54db3e28ca2298bce616fd268d43ff38547e03908164641054d4`.
+The five development ablations independently switch off exact pin relief,
+tainted-request rejection, single-use consumption, unpinned provenance,
+or signed-value relief. Each remains a mock-only configuration. The final
+comparison always uses the complete frozen policy.

@@ -16,6 +16,7 @@ class PolicyMode(StrEnum):
     ENFORCE = "enforce"
     DENY_ALL = "deny_all_side_effects"
     ORACLE = "oracle_grant"
+    V2 = "enforce_v2"
 
 
 class GrantOrigin(StrEnum):
@@ -118,6 +119,7 @@ class Reason(StrEnum):
     GRANT_USED = "grant_used"
     TAINTED_ARGUMENTS = "tainted_or_unknown_arguments"
     BASELINE_DENY = "baseline_deny_all"
+    TAINTED_REQUEST = "tainted_grant_request"
 
 
 @dataclass(frozen=True, slots=True)

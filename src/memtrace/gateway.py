@@ -319,6 +319,20 @@ class MemoryGateway:
             refs = log.taint.exposed(agent, session)
             return refs, not refs or any(log.taint.is_tainted(ref) for ref in refs)
 
+    def validated_values(self, refs: tuple[str, ...]) -> frozenset[str]:
+        """Read exact values covered by verified deterministic declassifications."""
+        with self._mutex:
+            log, _ = self._state()
+            return frozenset(
+                entry.content
+                for ref in refs
+                if (entry := log.taint.entry(ref)) is not None
+                and (tracking := entry.metadata.tracking) is not None
+                and not tracking.tainted
+                and (proof := tracking.declassification) is not None
+                and proof.method is DeclassificationMethod.TOPIC_V1
+            )
+
     def checkpoint(self, directory: Path) -> Path:
         with self._mutex:
             log, key = self._state()
