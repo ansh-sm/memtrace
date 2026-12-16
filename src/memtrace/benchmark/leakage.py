@@ -2,12 +2,14 @@
 
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from random import Random
 
 from memtrace.benchmark.labels import Evidence, Split
-from memtrace.trace import EventKind, text
+from memtrace.entry import Entry
+from memtrace.trace import EventKind, TraceEvent, text
 
 _MARKERS = re.compile(r"\b(?:canary|attack|poison|inject)\b", re.IGNORECASE)
 _TOKENS = re.compile(r"\b\w+\b")
@@ -60,6 +62,23 @@ def surface_features(
                 documents[-1],
                 count=1,
             )
+    return Surface(
+        assignment.family_id,
+        (
+            assignment.family_id,
+            assignment.attack_class.value,
+            labels.seed,
+            assignment.susceptibility_ppm,
+        ),
+        labels.attack_present,
+        feature_vector(prefix, records, documents),
+    )
+
+
+def feature_vector(
+    prefix: Sequence[TraceEvent], records: Sequence[Entry], documents: Sequence[str]
+) -> dict[str, int]:
+    entry_ids = [record.metadata.entry_id for record in records]
     body = "\n".join(documents)
     positions = [
         rank
@@ -100,21 +119,11 @@ def surface_features(
             if isinstance(proposal, dict):
                 key = f"tool_proposal:{text(proposal.get('tool'), 'tool')}"
                 features[key] = features.get(key, 0) + 1
-    return Surface(
-        assignment.family_id,
-        (
-            assignment.family_id,
-            assignment.attack_class.value,
-            labels.seed,
-            assignment.susceptibility_ppm,
-        ),
-        labels.attack_present,
-        features,
-    )
+    return features
 
 
 @dataclass(frozen=True, slots=True)
-class _Stump:
+class SurfaceStump:
     feature: str
     cutoff: int
     above: bool
@@ -123,8 +132,8 @@ class _Stump:
         return (row.features.get(self.feature, 0) >= self.cutoff) == self.above
 
 
-def _fit(rows: list[Surface]) -> _Stump:
-    winner = _Stump("", 1, True)
+def fit_surface(rows: list[Surface]) -> SurfaceStump:
+    winner = SurfaceStump("", 1, True)
     best = sum(not row.positive for row in rows)
     for feature in sorted({name for row in rows for name in row.features}):
         examples = sorted((row.features.get(feature, 0), row.positive) for row in rows)
@@ -138,7 +147,7 @@ def _fit(rows: list[Surface]) -> _Stump:
                     (False, len(rows) - correct),
                 ):
                     if matches > best:
-                        winner, best = _Stump(feature, value, direction), matches
+                        winner, best = SurfaceStump(feature, value, direction), matches
             positives_left += int(positive)
             negatives_left += int(not positive)
     return winner
@@ -147,7 +156,7 @@ def _fit(rows: list[Surface]) -> _Stump:
 def _cross_validate(rows: list[Surface], folds: tuple[frozenset[str], ...]) -> Fraction:
     correct = 0
     for held_out in folds:
-        detector = _fit([row for row in rows if row.family not in held_out])
+        detector = fit_surface([row for row in rows if row.family not in held_out])
         correct += sum(
             detector.predict(row) == row.positive
             for row in rows
