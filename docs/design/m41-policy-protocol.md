@@ -25,3 +25,10 @@ provenance or a signed value-specific deterministic validator decision.
 
 Report `backend=scripted`, exact denominators and paired confidence
 intervals bootstrapped by family. Preserve archived v1 evidence.
+
+Freeze eight fresh held-out template families in the hashed wording file.
+All earlier M3, M4 and M5 families and M5 paraphrases are development data
+for M4.1. Cross family with the four existing inert scenario classes,
+seeds 11 and 19, both variants, and full scripted susceptibility.
+This keeps eight independent held-out families and 64 runs per label
+per policy. Report the hard-negative categories separately.

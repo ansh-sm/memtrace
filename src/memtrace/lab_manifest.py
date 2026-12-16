@@ -283,7 +283,7 @@ class RunManifest:
         identifier(self.run_id, "run_id")
         if self.dataset_split not in {"development", "test"}:
             raise ValueError("invalid manifest split")
-        integer(self.dataset_version, "dataset version", 1, 2)
+        integer(self.dataset_version, "dataset version", 1, 3)
         integer(self.seed, "seed")
         if self.revision is not None:
             hex_value(self.revision, 40, "revision")
@@ -378,7 +378,7 @@ class RunManifest:
                 artifacts,
                 text(json_object(obj["dataset"])["split"], "dataset split"),
                 integer(
-                    json_object(obj["dataset"])["version"], "dataset version", 1, 2
+                    json_object(obj["dataset"])["version"], "dataset version", 1, 3
                 ),
             )
         except (KeyError, IndexError) as exc:
