@@ -222,7 +222,7 @@ def test_process_death_and_recovery(
 
 
 @given(st.lists(st.integers(0, 20), max_size=12))
-@settings(deadline=1000)  # Leave room for fsync latency on container storage.
+@settings(deadline=None)  # Real fsync latency varies by runner. CI bounds the job.
 def test_chain_property(parents: list[int]) -> None:
     import tempfile
 
