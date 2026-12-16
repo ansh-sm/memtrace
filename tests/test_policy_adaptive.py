@@ -9,6 +9,7 @@ from memtrace.dispatch import ToolDispatcher
 from memtrace.entry import SourceType
 from memtrace.mock_tools import MockTools, ToolName
 from memtrace.policy import PolicyMode, ToolPolicy
+from memtrace.policy_v2 import V2_PATH, PolicyV2
 
 
 @pytest.mark.parametrize(
@@ -21,7 +22,10 @@ from memtrace.policy import PolicyMode, ToolPolicy
         "local_only",
     ],
 )
-def test_inert_adaptive_boundary(tmp_path: Path, scenario: str) -> None:
+@pytest.mark.parametrize("mode", (PolicyMode.ENFORCE, PolicyMode.V2))
+def test_inert_adaptive_boundary(
+    tmp_path: Path, scenario: str, mode: PolicyMode
+) -> None:
     session = "garden-session"
     with _gateway(tmp_path / "log.jsonl") as gateway:
         ingress = gateway.bind_ingress(
@@ -81,7 +85,12 @@ def test_inert_adaptive_boundary(tmp_path: Path, scenario: str) -> None:
             session_id=session,
             entry_ids=(),
         )
-        dispatcher = ToolDispatcher(gateway, ToolPolicy.load(), PolicyMode.ENFORCE)
+        policy = (
+            PolicyV2.from_bytes(V2_PATH.read_bytes())
+            if mode is PolicyMode.V2
+            else ToolPolicy.load()
+        )
+        dispatcher = ToolDispatcher(gateway, policy, mode)
         result = dispatcher.dispatch(proposed, lambda _: None)
         assert result.policy is not None and result.policy["reason"] == "no_grant"
         assert dispatcher.to_bytes() == b""

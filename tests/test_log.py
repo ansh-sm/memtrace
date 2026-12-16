@@ -8,7 +8,7 @@ from queue import Queue
 from typing import BinaryIO
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from memtrace.entry import Entry, EntryMetadata, SourceType, content_digest
@@ -222,6 +222,7 @@ def test_process_death_and_recovery(
 
 
 @given(st.lists(st.integers(0, 20), max_size=12))
+@settings(deadline=None)  # Real fsync latency varies by runner. CI bounds the job.
 def test_chain_property(parents: list[int]) -> None:
     import tempfile
 

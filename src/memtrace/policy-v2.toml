@@ -1,0 +1,7 @@
+version = 2
+read_only = ["lookup"]
+exact_pins = true
+reject_tainted_requests = true
+single_use = true
+require_unpinned_provenance = true
+accept_signed_values = true

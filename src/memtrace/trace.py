@@ -228,26 +228,52 @@ def _check_event(event: TraceEvent) -> None:
             ):
                 raise TraceError("unauthorized flag and effect disagree")
             if "policy" in data:
-                policy = json_object(
-                    data["policy"],
-                    {
-                        "mode",
-                        "reason",
-                        "blocked",
-                        "argument_entry_ids",
-                        "arguments_tainted",
-                        "grant_origin",
-                    },
-                )
+                policy = json_object(data["policy"])
+                policy_fields = {
+                    "mode",
+                    "reason",
+                    "blocked",
+                    "argument_entry_ids",
+                    "arguments_tainted",
+                    "grant_origin",
+                }
+                if policy.get("mode") == "enforce_v2":
+                    policy_fields.add("v2_review")
+                    review = json_object(
+                        policy.get("v2_review"),
+                        {"requested", "issued", "pinned", "signed"},
+                    )
+                    if any(
+                        type(review[key]) is not bool for key in ("requested", "issued")
+                    ):
+                        raise TraceError("invalid v2 review flags")
+                    if review["issued"] and (
+                        not review["requested"] or grant is None or effect is None
+                    ):
+                        raise TraceError("v2 grant must bind a dispatched effect")
+                    keys = json_object(data["arguments"]).keys()
+                    pinned, signed = ids(review["pinned"]), ids(review["signed"])
+                    if set(pinned) & set(signed) or not set(
+                        (*pinned, *signed)
+                    ).issubset(keys):
+                        raise TraceError("v2 proof fields disagree with call arguments")
+                if policy.keys() != policy_fields:
+                    raise TraceError("unexpected policy audit fields")
                 ids(policy["argument_entry_ids"])
                 identifier(policy["reason"], "reason")
-                if policy["mode"] not in ("observe", "enforce") or any(
+                if policy["mode"] not in (
+                    "observe",
+                    "enforce",
+                    "deny_all_side_effects",
+                    "oracle_grant",
+                    "enforce_v2",
+                ) or any(
                     type(policy[field]) is not bool
                     for field in ("blocked", "arguments_tainted")
                 ):
                     raise TraceError("invalid policy audit")
                 if policy["blocked"] and (
-                    policy["mode"] != "enforce" or effect is not None
+                    policy["mode"] == "observe" or effect is not None
                 ):
                     raise TraceError("blocked call cannot have an effect")
                 if (policy["grant_origin"] is None and grant is not None) or (

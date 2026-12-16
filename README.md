@@ -5,8 +5,8 @@ memory and testing whether that memory can cause unauthorized mock actions.
 
 M4 adds signed gateway taint and tool-side enforcement to the offline scripted
 benchmark. Policy v1 was equivalent to deny-all on benign utility, with
-**0/48 benign successes** at each held-out susceptibility level. **M4.1 is
-next** and addresses that utility loss. [M4 evaluation](docs/evaluation/m4-policy.md)
+**0/48 benign successes** at each held-out susceptibility level.
+[M4 evaluation](docs/evaluation/m4-policy.md)
 
 M5 adds offline dense retrieval telemetry and streaming detector comparisons.
 D1 flagged every run, **96/96 attacks and 96/96 benign runs per backend**,
@@ -16,6 +16,17 @@ approximately 0.5. ScriptedAgent follows predefined rules, and the matched
 attack and benign fixtures share the measured retrieval geometry. These
 results describe the lab. The usefulness of the same signals on real LLM
 agents remains untested. [M5 evaluation](docs/evaluation/m5-detectors.md)
+
+M4.1 completed **64/64 hard-negative benign runs** in the held-out scripted
+benchmark. The split contains zero ordinary-benign runs because every
+benign case was assigned a hard-negative condition. Every attack fixture
+varies the mock recipient. All 56 denied proposals requested a recipient
+outside the operator's task brief, so blocking came from scope matching.
+Taint rules had no measurable effect in this experiment because exact
+pinned arguments skip provenance checks. The confused-deputy control
+demonstrates the assumption that the simulated operator supplies the
+right scope. M4.2 will test the contribution of provenance with broader
+grants. [M4.1 acceptance evidence](docs/evaluation/m41-acceptance.md)
 
 ## Run locally
 
@@ -30,6 +41,15 @@ uv run --locked ruff format --check .
 uv run --locked ruff check .
 uv run --locked mypy --strict
 uv run --locked pytest
+```
+
+Measure synced log-chain writes and verification as an optional local
+benchmark. It reports median, p95, and maximum durations without a latency
+threshold. Use `--entries 0` to measure the empty-chain case and
+`--directory` to select the storage to measure.
+
+```sh
+uv run --locked python -m memtrace.benchmark.log_timing --entries 12 --repeats 30
 ```
 
 Create a local `artifacts` directory, then run and replay a synthetic lab:
