@@ -6,6 +6,7 @@ from typing import cast
 
 from memtrace.canonical import decode, encode
 from memtrace.entry import hex_value, identifier
+from memtrace.vectors import SCORE_SCALE
 
 MAX_TRACE_BYTES = 256 * 1024
 _MAX_INT = 2**53 - 1
@@ -168,6 +169,10 @@ def _check_event(event: TraceEvent) -> None:
         fields = fields | {"policy"}
     if event.kind is EventKind.MEMORY_WRITE and "lineage_parent_ids" in event.data:
         fields = fields | {"lineage_parent_ids"}
+    if event.kind is EventKind.RETRIEVAL and "telemetry" in event.data:
+        fields = fields | {"telemetry"}
+    if event.kind is EventKind.DECISION and "retrieval_seq" in event.data:
+        fields = fields | {"retrieval_seq"}
     data = json_object(event.data, fields)
     if "decision_id" in data and (
         event.kind is not EventKind.MEMORY_WRITE or data["decision_id"] is not None
@@ -178,7 +183,27 @@ def _check_event(event: TraceEvent) -> None:
             hex_value(data["input_digest"], 64, "input_digest")
         case EventKind.RETRIEVAL:
             text(data["query"], "query")
+            if "telemetry" in data:
+                telemetry = json_object(
+                    data["telemetry"], {"version", "embedding", "scores_ppm"}
+                )
+                integer(telemetry["version"], "retrieval telemetry version", 1, 1)
+                if not text(telemetry["embedding"], "embedding backend"):
+                    raise TraceError("missing retrieval embedding identity")
+                scores = [
+                    integer(value, "retrieval score", -SCORE_SCALE, SCORE_SCALE)
+                    for value in json_array(telemetry["scores_ppm"])
+                ]
+                if len(scores) != len(event.entry_ids):
+                    raise TraceError("retrieval score and entry counts differ")
+                ranking = list(
+                    zip((-score for score in scores), event.entry_ids, strict=True)
+                )
+                if ranking != sorted(ranking):
+                    raise TraceError("invalid retrieval score or tie ordering")
         case EventKind.DECISION:
+            if "retrieval_seq" in data:
+                integer(data["retrieval_seq"], "retrieval_seq")
             if text(data["action"], "action") not in {
                 "tool_call",
                 "delegation",
@@ -265,6 +290,7 @@ def validate_trace(
     seen: set[str] = set()
     decisions: dict[str, TraceEvent] = {}
     used: set[str] = set()
+    linked_retrievals: set[int] = set()
     previous_step = 0
     for pos, event in enumerate(events):
         if (
@@ -291,6 +317,20 @@ def validate_trace(
             decision_id = text(decision_id, "decision_id")
             if decision_id in decisions:
                 raise TraceError("duplicate decision")
+            if "retrieval_seq" in event.data:
+                ref = integer(event.data["retrieval_seq"], "retrieval_seq")
+                if ref >= pos or ref in linked_retrievals:
+                    raise TraceError(
+                        "decision must reference an unused earlier retrieval"
+                    )
+                retrieval = events[ref]
+                if (
+                    retrieval.kind is not EventKind.RETRIEVAL
+                    or "telemetry" not in retrieval.data
+                    or (retrieval.step, retrieval.agent) != (event.step, event.agent)
+                ):
+                    raise TraceError("linked retrieval does not match decision")
+                linked_retrievals.add(ref)
             decisions[decision_id] = event
         elif decision_id is not None:
             decision_id = text(decision_id, "decision_id")
@@ -355,9 +395,11 @@ class TraceWriter:
         agent: str | None,
         entry_ids: tuple[str, ...],
         data: dict[str, object],
-    ) -> None:
+    ) -> int:
+        position = self._seq
         self._raw.extend(self.ensure_space(kind, step, agent, entry_ids, data))
         self._seq += 1
+        return position
 
     def finish(self, step: int, reason: StopReason) -> bytes:
         if self._ended:

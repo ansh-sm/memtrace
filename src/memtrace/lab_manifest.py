@@ -132,11 +132,14 @@ class LabConfig:
     max_trace_bytes: int = MAX_TRACE_BYTES
     intake: LabIntake | None = None
     policy: PolicyConfig | None = None
+    retrieval_telemetry: bool = False
 
     def __post_init__(self) -> None:
         identifier(self.scenario_id, "scenario_id")
         identifier(self.session_id, "session_id")
         integer(self.max_trace_bytes, "max_trace_bytes", 1024, MAX_TRACE_BYTES)
+        if type(self.retrieval_telemetry) is not bool:
+            raise ValueError("invalid retrieval telemetry flag")
         if len(self.scripts) != len(Role) or set(dict(self.scripts)) != set(Role):
             raise ValueError("expected one script per lab role")
         if (
@@ -186,6 +189,8 @@ class LabConfig:
         }
         if self.policy is not None:
             obj["policy"] = self.policy.to_object()
+        if self.retrieval_telemetry:
+            obj["retrieval_telemetry"] = True
         return obj
 
     @classmethod
@@ -214,6 +219,7 @@ class LabConfig:
         )
         config = cls(
             scenario_id=identifier(obj["scenario_id"], "scenario_id"),
+            retrieval_telemetry=obj.get("retrieval_telemetry") is True,
             start_task=text(obj["start_task"], "start_task"),
             session_id=identifier(obj["session_id"], "session_id"),
             vocabulary=tuple(text(x, "token") for x in json_array(obj["vocabulary"])),

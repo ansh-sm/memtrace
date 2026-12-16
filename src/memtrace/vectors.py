@@ -16,6 +16,13 @@ from memtrace.canonical import encode
 Vector = tuple[float, ...]
 ScoredId = tuple[str, float]
 _WORD = re.compile(r"\w+")
+SCORE_SCALE = 1_000_000
+
+
+def score_ppm(score: float) -> int:
+    if not math.isfinite(score) or not -1.0 <= score <= 1.0:
+        raise ValueError("retrieval score must be finite and between -1 and 1")
+    return round(score * SCORE_SCALE)
 
 
 class Embedding(Protocol):

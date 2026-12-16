@@ -37,6 +37,7 @@ def run_lab(
     log_path = destination / "provenance.jsonl"
     key = LabKey(manifest.seed)
     config = manifest.config
+    embedding = LabEmbedding(config.vocabulary)
     profiles = {
         role: Profile(
             ScriptedAgent(
@@ -63,7 +64,7 @@ def run_lab(
     with MemoryGateway(
         log_path,
         log_id=manifest.run_id,
-        embedding=LabEmbedding(config.vocabulary),
+        embedding=embedding,
         index=LabIndex(),
         clock=LogicalClock(),
         id_generator=SeededIdGenerator(manifest.seed),
@@ -92,6 +93,9 @@ def run_lab(
             session_id=config.session_id,
             intake=config.intake,
             dispatcher=dispatcher,
+            retrieval_backend=embedding.identity
+            if config.retrieval_telemetry
+            else None,
         )
     verify_log(log_path, log_id=manifest.run_id, public_key=key.public_hex)
     artifacts = (

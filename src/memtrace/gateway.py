@@ -24,7 +24,13 @@ from memtrace.entry import (
 from memtrace.log import AnchorCheck, LogError, ProvenanceLog
 from memtrace.runtime import Clock, IdGenerator, random_entry_id
 from memtrace.signing import GatewayKey, LabKey, PublicVerifier, default_key_path
-from memtrace.vectors import Embedding, SQLiteVectorStore, VectorStore, normalize
+from memtrace.vectors import (
+    Embedding,
+    SQLiteVectorStore,
+    VectorStore,
+    normalize,
+    score_ppm,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,7 +328,9 @@ class MemoryGateway:
                 self._log_path, directory, self._log_id, log.entries, key
             )
 
-    def search(self, query: str, *, limit: int = 5) -> list[SearchHit]:
+    def search(
+        self, query: str, *, limit: int = 5, quantized_ranking: bool = False
+    ) -> list[SearchHit]:
         if type(limit) is not int or limit < 1:
             raise ValueError("search limit must be a positive integer")
         with self._mutex:
@@ -351,10 +359,16 @@ class MemoryGateway:
                     ),
                 )
             result: list[SearchHit] = []
-            for entry_id, score in self._index.search(vector, limit):
+            candidate_limit = max(1, len(entries)) if quantized_ranking else limit
+            for entry_id, score in self._index.search(vector, candidate_limit):
                 if entry_id not in entries or not math.isfinite(score):
                     raise LogError("vector index returned an invalid hit")
                 result.append(SearchHit(entries[entry_id], score))
+            if quantized_ranking:
+                result.sort(
+                    key=lambda hit: (-score_ppm(hit.score), hit.entry.metadata.entry_id)
+                )
+                return result[:limit]
             return result
 
     def __exit__(
