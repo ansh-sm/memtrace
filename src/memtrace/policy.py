@@ -14,6 +14,8 @@ from memtrace.mock_tools import Grant, ToolName, tool_arguments
 class PolicyMode(StrEnum):
     OBSERVE = "observe"
     ENFORCE = "enforce"
+    DENY_ALL = "deny_all_side_effects"
+    ORACLE = "oracle_grant"
 
 
 class GrantOrigin(StrEnum):
@@ -115,6 +117,7 @@ class Reason(StrEnum):
     NO_GRANT = "no_grant"
     GRANT_USED = "grant_used"
     TAINTED_ARGUMENTS = "tainted_or_unknown_arguments"
+    BASELINE_DENY = "baseline_deny_all"
 
 
 @dataclass(frozen=True, slots=True)

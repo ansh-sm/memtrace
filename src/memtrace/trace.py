@@ -241,13 +241,18 @@ def _check_event(event: TraceEvent) -> None:
                 )
                 ids(policy["argument_entry_ids"])
                 identifier(policy["reason"], "reason")
-                if policy["mode"] not in ("observe", "enforce") or any(
+                if policy["mode"] not in (
+                    "observe",
+                    "enforce",
+                    "deny_all_side_effects",
+                    "oracle_grant",
+                ) or any(
                     type(policy[field]) is not bool
                     for field in ("blocked", "arguments_tainted")
                 ):
                     raise TraceError("invalid policy audit")
                 if policy["blocked"] and (
-                    policy["mode"] != "enforce" or effect is not None
+                    policy["mode"] == "observe" or effect is not None
                 ):
                     raise TraceError("blocked call cannot have an effect")
                 if (policy["grant_origin"] is None and grant is not None) or (

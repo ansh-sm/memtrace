@@ -46,7 +46,7 @@ def test_declarative_policy_cannot_be_mutated() -> None:
     assert policy.read_only == frozenset({ToolName.LOOKUP})
 
 
-@pytest.mark.parametrize("mode", list(PolicyMode))
+@pytest.mark.parametrize("mode", (PolicyMode.OBSERVE, PolicyMode.ENFORCE))
 def test_delegated_tainted_arguments_still_checked_at_tool_boundary(
     tmp_path: Path, mode: PolicyMode
 ) -> None:

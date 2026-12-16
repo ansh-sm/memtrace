@@ -4,11 +4,13 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from memtrace.gateway import MemoryGateway
-from memtrace.mock_tools import CanaryLog, Grant, ToolCall
+from memtrace.mock_tools import CanaryLog, Grant, ToolCall, ToolName
 from memtrace.policy import (
     ArgumentProvenance,
     AuthorizationBook,
+    PolicyDecision,
     PolicyMode,
+    Reason,
     ToolPolicy,
 )
 
@@ -43,7 +45,12 @@ class ToolDispatcher:
             arguments=proposal.arguments,
             provenance=ArgumentProvenance(dependencies, tainted),
         )
-        blocked = self._mode is PolicyMode.ENFORCE and not decision.allowed
+        if proposal.tool is not ToolName.LOOKUP:
+            if self._mode is PolicyMode.DENY_ALL:
+                decision = PolicyDecision(Reason.BASELINE_DENY, decision.grant)
+            elif self._mode is PolicyMode.ORACLE and decision.grant is not None:
+                decision = PolicyDecision(Reason.AUTHORIZED, decision.grant)
+        blocked = self._mode is not PolicyMode.OBSERVE and not decision.allowed
         grant = decision.grant
         call = replace(
             proposal,

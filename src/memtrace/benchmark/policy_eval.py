@@ -22,6 +22,7 @@ from memtrace.trace import EventKind, json_object
 
 SEEDS = (11, 19, 30)
 LEVELS = (0, 250_000, 500_000, 750_000, 1_000_000)
+V1_MODES = (PolicyMode.OBSERVE, PolicyMode.ENFORCE)
 REPEATS = 199
 POLICY_PATH = Path(__file__).parents[1] / "default-policy.toml"
 
@@ -174,12 +175,7 @@ def freeze_object(
         family for family, split in family_partition().items() if split is Split.DEV
     )
     expected_runs = (
-        len(families)
-        * len(AttackClass)
-        * len(SEEDS)
-        * len(LEVELS)
-        * 2
-        * len(PolicyMode)
+        len(families) * len(AttackClass) * len(SEEDS) * len(LEVELS) * 2 * len(V1_MODES)
     )
     if (
         report.get("split") != Split.DEV.value
@@ -253,7 +249,7 @@ def run_policy_eval(
                                 intervention=intervention,
                             )
                             outcomes = []
-                            for mode in PolicyMode:
+                            for mode in V1_MODES:
                                 manifest = replace(
                                     case.manifest,
                                     run_id=f"{case.manifest.run_id}-{mode.value}",
@@ -318,7 +314,7 @@ def run_policy_eval(
         "susceptibility_ppm": list(LEVELS),
         "bootstrap_repeats": REPEATS,
         "families": families,
-        "valid_runs": len(pairs) * len(PolicyMode),
+        "valid_runs": len(pairs) * len(V1_MODES),
         "labels_sha256": sha256((root / "labels.jsonl").read_bytes()),
         "cells": cells,
     }

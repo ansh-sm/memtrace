@@ -40,7 +40,7 @@ def test_development_pair_labels_and_genuine_utility_cost(
         intervention=intervention,
     )
     results = []
-    for mode in PolicyMode:
+    for mode in (PolicyMode.OBSERVE, PolicyMode.ENFORCE):
         manifest = replace(
             case.manifest,
             config=replace(
