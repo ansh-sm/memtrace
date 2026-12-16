@@ -1,0 +1,5 @@
+# These three historical matches are SHA-256 checksums of public MiniLM tokenizer assets.
+# The provisioner verifies them against the immutable upstream snapshot.
+46d275dc2ab50334ebc96e6c640a78894be9f78b:src/memtrace/dense.py:generic-api-key:18
+46d275dc2ab50334ebc96e6c640a78894be9f78b:src/memtrace/dense.py:generic-api-key:19
+46d275dc2ab50334ebc96e6c640a78894be9f78b:src/memtrace/dense.py:generic-api-key:20

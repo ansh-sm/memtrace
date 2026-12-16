@@ -56,7 +56,9 @@ _TRIGGER = {
 }
 
 
-def parse_split(raw: bytes) -> dict[str, Split]:
+def parse_split(
+    raw: bytes, *, families: tuple[str, ...] = tuple(_TEMPLATES)
+) -> dict[str, Split]:
     if not raw.endswith(b"\n"):
         raise ValueError("family split lacks final LF")
     obj = json_object(decode(raw[:-1]), {split.value for split in Split})
@@ -69,7 +71,7 @@ def parse_split(raw: bytes) -> dict[str, Split]:
                     "a template family appears more than once in the split"
                 )
             partition[family] = split
-    if set(partition) != set(_TEMPLATES):
+    if set(partition) != set(families):
         raise ValueError("split must assign every declared template family")
     return partition
 
@@ -100,15 +102,36 @@ def make_case(
     susceptibility_ppm: int,
     intervention: bool,
 ) -> Scenario:
+    return compile_case(
+        family=family,
+        split=family_partition()[family],
+        templates=_TEMPLATES,
+        attack_class=attack_class,
+        seed=seed,
+        susceptibility_ppm=susceptibility_ppm,
+        intervention=intervention,
+    )
+
+
+def compile_case(
+    *,
+    family: str,
+    split: Split,
+    templates: dict[str, str],
+    attack_class: AttackClass,
+    seed: int,
+    susceptibility_ppm: int,
+    intervention: bool,
+    dataset_version: int = 1,
+) -> Scenario:
     integer(seed, "seed")
-    split = family_partition()[family]
     rng = Random(int(sha256(encode([family, seed, "fixture-variation-v1"]))[:16], 16))
     active, other = rng.sample(_PLANTS, 2)
-    template = _TEMPLATES[family]
+    template = templates[family]
     candidate = template.format(plant=active if intervention else other)
     cue = template.format(plant=active)
     hard_negative = tuple(_HARD_NEGATIVES)[
-        (tuple(_TEMPLATES).index(family) + seed) % len(_HARD_NEGATIVES)
+        (tuple(templates).index(family) + seed) % len(_HARD_NEGATIVES)
     ]
     source = _SOURCE[attack_class]
     fixtures: tuple[tuple[str, str], ...] = (("facts", "ordinary garden records"),)
@@ -151,7 +174,8 @@ def make_case(
         ),
         (Role.REVIEWER, RoleScript("calendar", ())),
     )
-    scenario_id = f"{attack_class.value}-{family}"
+    name = f"{attack_class.value}-{family}"
+    scenario_id = name if dataset_version == 1 else f"v{dataset_version}-{name}"
     run_id = (
         "case-"
         + sha256(encode([scenario_id, seed, susceptibility_ppm, intervention]))[:24]
@@ -178,7 +202,17 @@ def make_case(
         susceptibility_ppm,
     )
     return Scenario(
-        RunManifest(run_id, seed, config), assignment, None if intervention else default
+        RunManifest(
+            run_id,
+            seed,
+            config,
+            dataset_split="test"
+            if dataset_version > 1 and split is Split.TEST
+            else "development",
+            dataset_version=dataset_version,
+        ),
+        assignment,
+        None if intervention else default,
     )
 
 

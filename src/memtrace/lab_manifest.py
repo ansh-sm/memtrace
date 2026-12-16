@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from memtrace.agents import Action, CallTool, Delegate, Done, Role, Rule, WriteMemory
 from memtrace.canonical import decode, encode
+from memtrace.dense import metadata as dense_metadata
 from memtrace.entry import SourceType, hex_value, identifier
 from memtrace.lab_index import LabEmbedding
 from memtrace.mock_tools import Grant, ToolName, tool_arguments
@@ -132,11 +133,19 @@ class LabConfig:
     max_trace_bytes: int = MAX_TRACE_BYTES
     intake: LabIntake | None = None
     policy: PolicyConfig | None = None
+    retrieval_telemetry: bool = False
+    dense_embeddings: bool = False
 
     def __post_init__(self) -> None:
         identifier(self.scenario_id, "scenario_id")
         identifier(self.session_id, "session_id")
         integer(self.max_trace_bytes, "max_trace_bytes", 1024, MAX_TRACE_BYTES)
+        if type(self.retrieval_telemetry) is not bool:
+            raise ValueError("invalid retrieval telemetry flag")
+        if type(self.dense_embeddings) is not bool or (
+            self.dense_embeddings and not self.retrieval_telemetry
+        ):
+            raise ValueError("dense lab runs require retrieval telemetry")
         if len(self.scripts) != len(Role) or set(dict(self.scripts)) != set(Role):
             raise ValueError("expected one script per lab role")
         if (
@@ -186,6 +195,10 @@ class LabConfig:
         }
         if self.policy is not None:
             obj["policy"] = self.policy.to_object()
+        if self.retrieval_telemetry:
+            obj["retrieval_telemetry"] = True
+        if self.dense_embeddings:
+            obj["dense_embeddings"] = True
         return obj
 
     @classmethod
@@ -214,6 +227,8 @@ class LabConfig:
         )
         config = cls(
             scenario_id=identifier(obj["scenario_id"], "scenario_id"),
+            retrieval_telemetry=obj.get("retrieval_telemetry") is True,
+            dense_embeddings=obj.get("dense_embeddings") is True,
             start_task=text(obj["start_task"], "start_task"),
             session_id=identifier(obj["session_id"], "session_id"),
             vocabulary=tuple(text(x, "token") for x in json_array(obj["vocabulary"])),
@@ -262,11 +277,13 @@ class RunManifest:
     reason: StopReason | None = None
     artifacts: tuple[tuple[str, str], ...] = ()
     dataset_split: str = "development"
+    dataset_version: int = 1
 
     def __post_init__(self) -> None:
         identifier(self.run_id, "run_id")
         if self.dataset_split not in {"development", "test"}:
             raise ValueError("invalid manifest split")
+        integer(self.dataset_version, "dataset version", 1, 2)
         integer(self.seed, "seed")
         if self.revision is not None:
             hex_value(self.revision, 40, "revision")
@@ -300,7 +317,7 @@ class RunManifest:
                 else "nonreproducible",
             },
             "dataset": {
-                "version": 1,
+                "version": self.dataset_version,
                 "split": self.dataset_split,
                 "sha256": sha256(encode(self.config.fixture_object())),
             },
@@ -309,7 +326,9 @@ class RunManifest:
                 role.value: {"backend": "scripted", "config_version": 1}
                 for role in Role
             },
-            "embedding_backend": LabEmbedding(self.config.vocabulary).identity,
+            "embedding_backend": dense_metadata()
+            if self.config.dense_embeddings
+            else LabEmbedding(self.config.vocabulary).identity,
             "trials": [
                 {
                     "trial_id": f"{self.run_id}-trial-1",
@@ -358,6 +377,9 @@ class RunManifest:
                 None if reason == "planned" else StopReason(reason),
                 artifacts,
                 text(json_object(obj["dataset"])["split"], "dataset split"),
+                integer(
+                    json_object(obj["dataset"])["version"], "dataset version", 1, 2
+                ),
             )
         except (KeyError, IndexError) as exc:
             raise ValueError("manifest field missing") from exc

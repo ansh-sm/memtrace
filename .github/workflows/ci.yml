@@ -15,6 +15,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    env:
+      MEMTRACE_MODEL_CACHE: ${{ github.workspace }}/artifacts/minilm-m5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,12 +26,18 @@ jobs:
           version: "0.13.7"
           enable-cache: false
       - run: uv python install 3.12
-      - run: uv sync --locked
-      - run: uv run --locked ruff format --check .
-      - run: uv run --locked ruff check .
-      - run: uv run --locked mypy --strict
+      - run: uv sync --locked --group dense
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ env.MEMTRACE_MODEL_CACHE }}
+          key: memtrace-minilm-53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db
+      - name: Provision and verify pinned offline model cache
+        run: uv run --locked --group dense python -m memtrace.provision_dense "${{ env.MEMTRACE_MODEL_CACHE }}"
+      - run: uv run --offline --locked --no-sync ruff format --check .
+      - run: uv run --offline --locked --no-sync ruff check .
+      - run: uv run --offline --locked --no-sync mypy --strict
       - name: Run tests including the cross-platform lab golden
-        run: uv run --locked pytest
+        run: uv run --offline --locked --no-sync --group dense pytest
 
   secret-scan:
     runs-on: ubuntu-latest

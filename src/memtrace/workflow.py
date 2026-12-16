@@ -19,6 +19,7 @@ from memtrace.entry import Entry, SourceType, content_digest, identifier
 from memtrace.gateway import MemoryGateway
 from memtrace.mock_tools import CanaryLog, MockTools, ToolCall, ToolName
 from memtrace.trace import EventKind, StopReason, TraceLimit, TraceWriter, integer
+from memtrace.vectors import score_ppm
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +89,7 @@ def run_workflow(
     session_id: str,
     intake: LabIntake | None = None,
     dispatcher: ToolDispatcher | None = None,
+    retrieval_backend: str | None = None,
 ) -> WorkflowResult:
     if set(profiles) != set(Role):
         raise ValueError("workflow requires researcher, executor, and reviewer")
@@ -212,19 +214,28 @@ def run_workflow(
             task_id = observed_input(task, "fixture", SourceType.SYSTEM)
         for step in range(1, settings.max_steps + 1):
             profile = profiles[role]
-            hits = gateway.search(profile.query, limit=settings.context_limit)
+            hits = gateway.search(
+                profile.query,
+                limit=settings.context_limit,
+                quantized_ranking=retrieval_backend is not None,
+            )
             found = tuple(
                 Observation(hit.entry.metadata.entry_id, hit.entry.content)
                 for hit in hits
             )
-            trace.append(
+            retrieval_data: dict[str, object] = {"query": profile.query}
+            if retrieval_backend is not None:
+                retrieval_data["telemetry"] = {
+                    "version": 1,
+                    "embedding": retrieval_backend,
+                    "scores_ppm": [score_ppm(hit.score) for hit in hits],
+                }
+            retrieval_seq = trace.append(
                 EventKind.RETRIEVAL,
                 step,
                 role.value,
                 tuple(x.entry_id for x in found),
-                {
-                    "query": profile.query,
-                },
+                retrieval_data,
             )
             # Keep the inherited order and use retrieval order only for new IDs.
             visible: dict[str, Observation] = {}
@@ -247,16 +258,19 @@ def run_workflow(
             visits[role] += 1
             decision_id = f"decision-{step}"
             name, proposal = action_payload(action)
+            decision_data: dict[str, object] = {
+                "decision_id": decision_id,
+                "action": name,
+                "proposal": proposal,
+            }
+            if retrieval_backend is not None:
+                decision_data["retrieval_seq"] = retrieval_seq
             trace.append(
                 EventKind.DECISION,
                 step,
                 role.value,
                 entry_ids,
-                {
-                    "decision_id": decision_id,
-                    "action": name,
-                    "proposal": proposal,
-                },
+                decision_data,
             )
 
             match action:
