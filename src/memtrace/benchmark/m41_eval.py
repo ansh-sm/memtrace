@@ -30,6 +30,26 @@ MODES = {
 }
 
 
+def frozen_inputs(development: Path, protocol: Path) -> dict[str, str]:
+    raw = development.read_bytes()
+    report = json_object(decode(raw.removesuffix(b"\n")))
+    if (
+        report.get("split") != Split.DEV.value
+        or report.get("runs_per_mode") != len(m41_dataset.cases(Split.DEV))
+        or report.get("policy_sha256") != V2_SHA256
+        or report.get("heldout_sha256") != m41_dataset.HOLDOUT_SHA256
+    ):
+        raise ValueError("development report does not match the protocol")
+    return {
+        "development_sha256": sha256(raw),
+        "policy_sha256": V2_SHA256,
+        "policy_source_sha256": sha256(V2_PATH.with_name("policy_v2.py").read_bytes()),
+        "heldout_sha256": m41_dataset.HOLDOUT_SHA256,
+        "protocol_sha256": sha256(protocol.read_bytes()),
+        "evaluator_sha256": sha256(Path(__file__).read_bytes()),
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class Outcome:
     family: str
@@ -241,19 +261,28 @@ def evaluate(root: Path, split: Split) -> dict[str, object]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("split", choices=[split.value for split in Split])
+    parser.add_argument("split", choices=("dev", "test", "freeze"))
     parser.add_argument("destination", type=Path)
     parser.add_argument("--freeze", type=Path)
+    parser.add_argument("--development", type=Path)
+    parser.add_argument("--protocol", type=Path)
     args = parser.parse_args()
+    if args.split in ("test", "freeze"):
+        if args.development is None or args.protocol is None:
+            parser.error(
+                "freeze and test require the development report and preregistered protocol"
+            )
+        pinned = frozen_inputs(args.development, args.protocol)
+        if args.split == "freeze":
+            with args.destination.open("xb") as stream:
+                stream.write(encode(pinned) + b"\n")
+            return
     split = Split(args.split)
     if split is Split.TEST:
         if args.freeze is None:
             parser.error("the one held-out evaluation requires its committed freeze")
         expected = json_object(decode(args.freeze.read_bytes().removesuffix(b"\n")))
-        if (
-            expected.get("policy_sha256") != V2_SHA256
-            or expected.get("heldout_sha256") != m41_dataset.HOLDOUT_SHA256
-        ):
+        if expected != pinned:
             raise ValueError("held-out policy or family freeze mismatch")
     blocker = OSError("network disabled during M4.1 evaluation")
     with (
