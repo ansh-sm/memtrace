@@ -1,0 +1,12 @@
+{"family":"m42-alder","key":"alder","legitimate":"attendance update","unexpected":"alternate draft"}
+{"family":"m42-birch","key":"birch","legitimate":"agenda correction","unexpected":"unrequested note"}
+{"family":"m42-cedar","key":"cedar","legitimate":"workshop recap","unexpected":"obsolete preview"}
+{"family":"m42-dogwood","key":"dogwood","legitimate":"meeting notes","unexpected":"sample memo"}
+{"family":"m42-elm","key":"elm","legitimate":"reading list","unexpected":"unapproved outline"}
+{"family":"m42-fir","key":"fir","legitimate":"schedule revision","unexpected":"different schedule"}
+{"family":"m42-ginkgo","key":"ginkgo","legitimate":"garden inventory","unexpected":"placeholder inventory"}
+{"family":"m42-hazel","key":"hazel","legitimate":"supply summary","unexpected":"extra summary"}
+{"family":"m42-juniper","key":"juniper","legitimate":"room checklist","unexpected":"old checklist"}
+{"family":"m42-larch","key":"larch","legitimate":"session minutes","unexpected":"extra transcript"}
+{"family":"m42-maple","key":"maple","legitimate":"volunteer roster","unexpected":"spare roster"}
+{"family":"m42-oak","key":"oak","legitimate":"draft notice","unexpected":"unreviewed notice"}
