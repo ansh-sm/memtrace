@@ -25,8 +25,14 @@ outside the operator's task brief, so blocking came from scope matching.
 Taint rules had no measurable effect in this experiment because exact
 pinned arguments skip provenance checks. The confused-deputy control
 demonstrates the assumption that the simulated operator supplies the
-right scope. M4.2 will test the contribution of provenance with broader
-grants. [M4.1 acceptance evidence](docs/evaluation/m41-acceptance.md)
+right scope. [M4.1 acceptance evidence](docs/evaluation/m41-acceptance.md)
+
+M4.2 tested argument provenance under broader grants in the scripted lab.
+Provenance reduced unsafe effects from **48/60 to 0/60** for task-brief
+approvals and from **60/60 to 0/60** for tool-name-only approvals.
+Benign success fell by **40 and 50 percentage points**, respectively,
+exceeding the registered 5-point ceiling. This closes scripted policy tuning.
+[M4.2 evaluation](docs/evaluation/m42-provenance.md)
 
 ## Run locally
 
