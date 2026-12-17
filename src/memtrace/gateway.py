@@ -319,6 +319,19 @@ class MemoryGateway:
             refs = log.taint.exposed(agent, session)
             return refs, not refs or any(log.taint.is_tainted(ref) for ref in refs)
 
+    def argument_entry(
+        self, *, agent: str, session: str, entry_id: str
+    ) -> Entry | None:
+        """Read a resolver-selected entry only if supplied to the agent's context."""
+        with self._mutex:
+            log, _ = self._state()
+            if entry_id not in log.taint.exposed(agent, session):
+                return None
+            entry = log.taint.entry(entry_id)
+            if entry is None or entry.metadata.session_id != session:
+                return None
+            return entry
+
     def validated_values(self, refs: tuple[str, ...]) -> frozenset[str]:
         """Read exact values covered by verified deterministic declassifications."""
         with self._mutex:
