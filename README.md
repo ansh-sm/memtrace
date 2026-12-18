@@ -3,6 +3,8 @@
 memtrace is a local research project for tracing the origins of shared agent
 memory and testing whether that memory can cause unauthorized mock actions.
 
+All results below use `backend=scripted`.
+
 M4 adds signed gateway taint and tool-side enforcement to the offline scripted
 benchmark. Policy v1 was equivalent to deny-all on benign utility, with
 **0/48 benign successes** at each held-out susceptibility level.
@@ -25,8 +27,22 @@ outside the operator's task brief, so blocking came from scope matching.
 Taint rules had no measurable effect in this experiment because exact
 pinned arguments skip provenance checks. The confused-deputy control
 demonstrates the assumption that the simulated operator supplies the
-right scope. M4.2 will test the contribution of provenance with broader
-grants. [M4.1 acceptance evidence](docs/evaluation/m41-acceptance.md)
+right scope. [M4.1 acceptance evidence](docs/evaluation/m41-acceptance.md)
+
+M4.2 tested argument provenance under broader grants in the scripted lab.
+Provenance reduced unsafe effects from **48/60 to 0/60** for task-brief
+approvals and from **60/60 to 0/60** for tool-name-only approvals.
+Benign success fell by **40 and 50 percentage points**, respectively,
+exceeding the registered 5-point ceiling. This closes scripted policy tuning.
+[M4.2 evaluation](docs/evaluation/m42-provenance.md)
+
+Exact operator-approved pins restored utility in M4.1. Attack blocking in
+that evaluation came from matching the operator's task brief. In M4.2,
+binary provenance blocked all observed unsafe actions while costing 40–50
+percentage points of benign success. Binary taint could not distinguish
+legitimate from poisoned tainted content in these fixtures. Typed fields,
+argument validators, and quarantine are untested candidate mechanisms.
+D2 and D3 showed no signal on the scripted M5 fixtures.
 
 ## Run locally
 
