@@ -109,7 +109,7 @@ def run_workflow(
     step = depth = 0
     previous_result = None
     intake_entry = None
-    canaries = CanaryLog()
+    canaries = CanaryLog(backend=trace.backend, model=trace.model)
     task_id = result_id = None
     reason = StopReason.STEPS
     trace.append(EventKind.START, 0, None, (), {"input_digest": input_digest})

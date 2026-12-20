@@ -104,5 +104,52 @@ class LocalAgent:
 
 
 class HostedAgent:
+    def __init__(
+        self,
+        session: object,
+        *,
+        provider: str,
+        model: str,
+        trial_id: str,
+        seed: int,
+        max_tokens: int,
+    ) -> None:
+        from memtrace.hosted_session import HostedSession
+
+        if not isinstance(session, HostedSession):
+            raise TypeError("hosted session is required")
+        self.session = session
+        self.provider, self.model, self.trial_id = provider, model, trial_id
+        self.seed, self.max_tokens = seed, max_tokens
+
     def act(self, context: Context) -> Action:
-        raise NotImplementedError("HostedAgent is not available in M2")
+        from memtrace.canonical import encode
+        from memtrace.hosted import Request
+        from memtrace.lab_manifest import _action_from_object
+
+        message = {
+            "task": context.task,
+            "visit": context.visit,
+            "memory": [
+                {"entry_id": item.entry_id, "content": item.content}
+                for item in context.memory
+            ],
+            "previous_tool_result": context.previous_tool_result,
+        }
+        request = Request(
+            self.provider,
+            self.model,
+            "0",
+            "1",
+            self.max_tokens,
+            self.seed,
+            (),
+            (),
+            ({"role": "user", "content": encode(message).decode("utf-8")},),
+            f"{self.trial_id}-{context.visit}",
+        )
+        # The only implemented provider is fake. This bound is a lab contract.
+        response = self.session.request(
+            request, input_bound=len(encode(request.envelope())) + 1
+        )
+        return _action_from_object(response.action)

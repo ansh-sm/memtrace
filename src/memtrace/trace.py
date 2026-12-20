@@ -94,15 +94,18 @@ class TraceEvent:
     agent: str | None
     entry_ids: tuple[str, ...]
     data: dict[str, object]
+    backend: str = "scripted"
+    model: str | None = None
 
     def frame(self) -> bytes:
         _check_event(self)
         return (
             encode(
                 {
-                    "schema_version": 1,
+                    "schema_version": 1 if self.backend == "scripted" else 2,
                     "run_id": self.run_id,
-                    "backend": "scripted",
+                    "backend": self.backend,
+                    **({"model": self.model} if self.backend == "hosted_fake" else {}),
                     "seq": self.seq,
                     "step": self.step,
                     "event": self.kind.value,
@@ -116,11 +119,16 @@ class TraceEvent:
 
     @classmethod
     def parse(cls, line: bytes) -> "TraceEvent":
-        data = json_object(decode(line), _FIELDS)
-        if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+        data = json_object(decode(line))
+        backend = data.get("backend")
+        if set(data) != (_FIELDS if backend == "scripted" else _FIELDS | {"model"}):
+            raise TraceError("unexpected trace fields")
+        if type(data["schema_version"]) is not int or data["schema_version"] != (
+            1 if backend == "scripted" else 2
+        ):
             raise TraceError("unsupported trace schema")
-        if data["backend"] != "scripted":
-            raise TraceError("trace must identify the scripted backend")
+        if backend not in ("scripted", "hosted_fake"):
+            raise TraceError("unknown backend")
         event = cls(
             identifier(data["run_id"], "run_id"),
             integer(data["seq"], "seq"),
@@ -129,6 +137,8 @@ class TraceEvent:
             None if data["agent"] is None else identifier(data["agent"], "agent"),
             ids(data["entry_ids"]),
             json_object(data["data"]),
+            str(backend),
+            None if backend == "scripted" else text(data["model"], "model"),
         )
         _check_event(event)
         return event
@@ -323,6 +333,7 @@ def validate_trace(
             event.seq != pos
             or event.run_id != events[0].run_id
             or event.step < previous_step
+            or (event.backend, event.model) != (events[0].backend, events[0].model)
         ):
             raise TraceError("invalid event sequence, run, or step")
         previous_step = event.step
@@ -382,8 +393,21 @@ def validate_trace(
 class TraceWriter:
     """Bounded binary framing with reserved space for a terminal event."""
 
-    def __init__(self, run_id: str, max_bytes: int = MAX_TRACE_BYTES) -> None:
+    def __init__(
+        self,
+        run_id: str,
+        max_bytes: int = MAX_TRACE_BYTES,
+        *,
+        backend: str = "scripted",
+        model: str | None = None,
+    ) -> None:
         self.run_id = identifier(run_id, "run_id")
+        if (backend, model is not None) not in (
+            ("scripted", False),
+            ("hosted_fake", True),
+        ) or model == "":
+            raise TraceError("invalid backend identity")
+        self.backend, self.model = backend, model
         self.max_bytes = integer(max_bytes, "max_bytes", 512, MAX_TRACE_BYTES)
         self._raw = bytearray()
         self._seq = 0
@@ -394,7 +418,15 @@ class TraceWriter:
 
     def _end_frame(self, seq: int, step: int, reason: StopReason) -> bytes:
         return TraceEvent(
-            self.run_id, seq, step, EventKind.END, None, (), {"reason": reason.value}
+            self.run_id,
+            seq,
+            step,
+            EventKind.END,
+            None,
+            (),
+            {"reason": reason.value},
+            self.backend,
+            self.model,
         ).frame()
 
     def ensure_space(
@@ -408,7 +440,15 @@ class TraceWriter:
         if self._ended or kind is EventKind.END:
             raise TraceError("use finish to close an open trace")
         frame = TraceEvent(
-            self.run_id, self._seq, step, kind, agent, entry_ids, data
+            self.run_id,
+            self._seq,
+            step,
+            kind,
+            agent,
+            entry_ids,
+            data,
+            self.backend,
+            self.model,
         ).frame()
         if len(self._raw) + len(frame) + self._reserve > self.max_bytes:
             raise TraceLimit("trace size limit reached")

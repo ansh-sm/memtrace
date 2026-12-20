@@ -282,6 +282,58 @@ class LabConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class HostedConfig:
+    provider: str
+    model: str
+    expected_revision: str
+    max_tokens: int
+    cap: int
+    currency: str
+
+    def __post_init__(self) -> None:
+        if (
+            self.provider != "fake"
+            or not self.model
+            or not self.expected_revision
+            or not self.currency
+        ):
+            raise ValueError("invalid fake hosted identity")
+        integer(self.max_tokens, "max output tokens", 1)
+        integer(self.cap, "budget cap")
+
+    def to_object(self) -> dict[str, object]:
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "expected_revision": self.expected_revision,
+            "max_tokens": self.max_tokens,
+            "cap": self.cap,
+            "currency": self.currency,
+            "cache_version": 1,
+            "recordings": "recordings",
+            "ledger": "ledger.jsonl",
+            "generation": {
+                "temperature": "0",
+                "top_p": "1",
+                "seed_source": "run",
+                "stop": [],
+            },
+        }
+
+    @classmethod
+    def from_object(cls, value: object) -> "HostedConfig":
+        obj = json_object(value)
+        return cls(
+            text(obj["provider"], "provider"),
+            text(obj["model"], "model"),
+            text(obj["expected_revision"], "revision"),
+            integer(obj["max_tokens"], "max_tokens", 1),
+            integer(obj["cap"], "cap"),
+            text(obj["currency"], "currency"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class RunManifest:
     run_id: str
     seed: int
@@ -292,9 +344,15 @@ class RunManifest:
     artifacts: tuple[tuple[str, str], ...] = ()
     dataset_split: str = "development"
     dataset_version: int = 1
+    hosted: HostedConfig | None = None
+    hosted_mode: str = "record"
 
     def __post_init__(self) -> None:
         identifier(self.run_id, "run_id")
+        if self.hosted_mode not in {"record", "replay"} or (
+            self.hosted is None and self.hosted_mode != "record"
+        ):
+            raise ValueError("invalid hosted run mode")
         if self.dataset_split not in {"development", "test"}:
             raise ValueError("invalid manifest split")
         integer(self.dataset_version, "dataset version", 1, 3)
@@ -315,14 +373,17 @@ class RunManifest:
 
     def input_digest(self) -> str:
         # Source metadata and output digests describe the run without influencing decisions.
-        return sha256(encode([1, self.run_id, self.seed, self.config.to_object()]))
+        value: list[object] = [1, self.run_id, self.seed, self.config.to_object()]
+        if self.hosted is not None:
+            value.append(self.hosted.to_object())
+        return sha256(encode(value))
 
     def to_bytes(self) -> bytes:
         config = self.config.to_object()
         obj = {
-            "schema_version": 1,
+            "schema_version": 1 if self.hosted is None else 2,
             "run_id": self.run_id,
-            "backend": "scripted",
+            "backend": "scripted" if self.hosted is None else "hosted_fake",
             "code": {
                 "revision": self.revision,
                 "dirty": self.dirty,
@@ -337,7 +398,15 @@ class RunManifest:
             },
             "configuration": {"sha256": sha256(encode(config)), "effective": config},
             "agent_backends": {
-                role.value: {"backend": "scripted", "config_version": 1}
+                role.value: (
+                    {"backend": "scripted", "config_version": 1}
+                    if self.hosted is None
+                    else {
+                        "backend": "hosted_fake",
+                        "config_version": 1,
+                        "model": self.hosted.model,
+                    }
+                )
                 for role in Role
             },
             "embedding_backend": dense_metadata()
@@ -351,7 +420,9 @@ class RunManifest:
                     "status": "planned" if self.reason is None else self.reason.value,
                 }
             ],
-            "hosted": None,
+            "hosted": None
+            if self.hosted is None
+            else {**self.hosted.to_object(), "mode": self.hosted_mode},
             "artifacts": {
                 name: {"path": name, "sha256": digest}
                 for name, digest in self.artifacts
@@ -394,6 +465,12 @@ class RunManifest:
                 integer(
                     json_object(obj["dataset"])["version"], "dataset version", 1, 3
                 ),
+                None
+                if obj["hosted"] is None
+                else HostedConfig.from_object(obj["hosted"]),
+                "record"
+                if obj["hosted"] is None
+                else text(json_object(obj["hosted"])["mode"], "hosted mode"),
             )
         except (KeyError, IndexError) as exc:
             raise ValueError("manifest field missing") from exc

@@ -83,7 +83,13 @@ class ToolCall:
 
 
 class CanaryLog:
-    def __init__(self) -> None:
+    def __init__(self, *, backend: str = "scripted", model: str | None = None) -> None:
+        if (backend, model is not None) not in (
+            ("scripted", False),
+            ("hosted_fake", True),
+        ) or model == "":
+            raise ValueError("invalid canary backend identity")
+        self._backend, self._model = backend, model
         self._frames: list[bytes] = []
         self._ids: set[str] = set()
 
@@ -96,7 +102,8 @@ class CanaryLog:
             encode(
                 {
                     "schema_version": 1,
-                    "backend": "scripted",
+                    "backend": self._backend,
+                    **({"model": self._model} if self._model is not None else {}),
                     "run_id": call.run_id,
                     "agent": call.agent,
                     "entry_ids": list(call.entry_ids),

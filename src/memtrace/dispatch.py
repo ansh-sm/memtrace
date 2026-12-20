@@ -24,6 +24,9 @@ class ToolDispatcher:
         mode: PolicyMode,
         grants: tuple[Grant, ...] = (),
         constraints: tuple[Constraint, ...] = (),
+        *,
+        backend: str = "scripted",
+        model: str | None = None,
     ) -> None:
         self._gateway = gateway
         if isinstance(policy, PolicyV2) != (mode is PolicyMode.V2):
@@ -42,7 +45,7 @@ class ToolDispatcher:
         if self._operator is None:
             for grant in grants:
                 issuer.issue(grant)
-        self._canaries = CanaryLog()
+        self._canaries = CanaryLog(backend=backend, model=model)
 
     def dispatch(
         self, proposal: ToolCall, preflight: Callable[[ToolCall], None]

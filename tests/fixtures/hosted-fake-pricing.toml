@@ -1,0 +1,6 @@
+provider = "fake"
+model = "fake-model"
+currency = "credits"
+as_of = "2026-01-01"
+input_unit = 2
+output_unit = 3
