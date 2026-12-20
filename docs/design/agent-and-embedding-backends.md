@@ -21,6 +21,10 @@ of dense embeddings.
 
 ## Hosted cache and revision
 
+M-H implements and tests this contract with an offline fake provider.
+The implementation and its limits are described in
+[hosted-fake.md](hosted-fake.md).
+
 The cache key is SHA-256 of a canonical JSON envelope containing provider,
 requested model string, generation settings (`temperature`, `top_p`,
 `max_tokens`, `seed`, and `stop`), tool schemas, complete ordered messages, and
