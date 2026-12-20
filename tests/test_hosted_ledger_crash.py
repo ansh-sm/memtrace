@@ -78,21 +78,23 @@ def test_unsynced_reconciliation_loss_preserves_full_reservation(
     assert ledger.spent() == 80
 
 
-def _worker(path: Path) -> None:
+def _worker(path: Path, phase: str) -> None:
     def pause() -> None:
-        print("reserved", flush=True)
+        print(phase, flush=True)
         sys.stdin.readline()
 
     session = HostedSession(
         path.parent / "recordings",
         expected_revision="fake-v1",
         mode="record",
-        provider=FakeProvider({"kind": "done"}),
+        provider=FakeProvider(
+            {"kind": "done"}, on_send=pause if phase == "sent" else None
+        ),
         ledger=Ledger(path, 100),
         pricing=Pricing.load(
             Path(__file__).with_name("fixtures") / "hosted-fake-pricing.toml"
         ),
-        on_reserved=pause,
+        on_reserved=pause if phase == "reserved" else None,
     )
     request = Request("fake", "fake-model", "0", "1", 10, 1, (), (), (), "trial")
     session.request(request, input_bound=25)
@@ -109,10 +111,13 @@ def _reconcile_worker(path: Path) -> None:
     Ledger(path, 100, file_factory=PauseDuringReconciliation).reconcile("first", 10)
 
 
-def test_process_killed_after_durable_intent_before_send(tmp_path: Path) -> None:
+@pytest.mark.parametrize("phase", ("reserved", "sent"))
+def test_process_killed_after_durable_intent_before_response(
+    tmp_path: Path, phase: str
+) -> None:
     path = tmp_path / "ledger"
     with subprocess.Popen(
-        [sys.executable, __file__, str(path)],
+        [sys.executable, __file__, str(path), phase],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -125,7 +130,7 @@ def test_process_killed_after_durable_intent_before_send(tmp_path: Path) -> None
         )
         thread.start()
         try:
-            assert messages.get(timeout=15) == "reserved"
+            assert messages.get(timeout=15) == phase
         finally:
             process.kill()
             process.wait(timeout=10)
@@ -198,7 +203,7 @@ def test_partial_final_record_fails_closed(tmp_path: Path) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2:
+    if sys.argv[2] == "reconcile":
         _reconcile_worker(Path(sys.argv[1]))
     else:
-        _worker(Path(sys.argv[1]))
+        _worker(Path(sys.argv[1]), sys.argv[2])
