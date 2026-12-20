@@ -4,6 +4,7 @@ import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Protocol
 
 from memtrace.canonical import decode, encode
@@ -56,6 +57,22 @@ class Request:
             raise ValueError("provider, model and trial ID are required")
         if type(self.max_tokens) is not int or self.max_tokens <= 0:
             raise ValueError("invalid output token bound")
+        for value, upper, allow_zero in (
+            (self.temperature, 2, True),
+            (self.top_p, 1, False),
+        ):
+            if (
+                not isinstance(value, str)
+                or re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?", value) is None
+            ):
+                raise ValueError(
+                    "generation settings must use unsigned decimal strings"
+                )
+            number = Decimal(value)
+            if number > upper or (not allow_zero and number == 0):
+                raise ValueError("generation setting outside supported range")
+        if self.seed is not None and type(self.seed) is not int:
+            raise ValueError("invalid generation seed")
         result: dict[str, object] = {
             "provider": self.provider,
             "model": self.model,

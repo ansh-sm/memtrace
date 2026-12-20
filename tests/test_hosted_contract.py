@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
@@ -60,6 +61,26 @@ def test_volatile_metadata_does_not_change_key_or_enter_recording() -> None:
     assert original.envelope() == changed.envelope()
 
 
+def test_message_order_is_part_of_request_identity() -> None:
+    messages: tuple[dict[str, object], ...] = (
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "second"},
+    )
+    assert (
+        replace(request(), messages=messages).key
+        != replace(request(), messages=messages[::-1]).key
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("temperature", "NaN"), ("temperature", "3"), ("top_p", "0"), ("top_p", "2")],
+)
+def test_invalid_generation_settings_fail_closed(field: str, value: str) -> None:
+    with pytest.raises(ValueError):
+        replace(request(), **{field: value}).key  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("field", ["headers", "authorization", "api_key"])
 def test_recording_rejects_transport_credentials(field: str) -> None:
     with pytest.raises(ValueError, match="prohibited"):
@@ -85,6 +106,14 @@ def test_record_replay_and_cache_miss(
     assert session.request(request(), input_bound=5).action == {"kind": "done"}
     assert session.request(request(), input_bound=5).action == {"kind": "done"}
     assert provider.sends == 1 and ledger.spent() == 5
+    saved = next(records.glob("*.json")).read_text(encoding="utf-8")
+    assert (
+        re.search(
+            r"(?i)(?:sk-[a-z0-9_-]{16,}|api[_-]?key|bearer\s+[a-z0-9_.-]{16,})", saved
+        )
+        is None
+    )
+    assert '"headers"' not in saved
     monkeypatch.setattr(socket, "socket", lambda *a, **k: pytest.fail("network"))
     replay = HostedSession(records, expected_revision="fake-v1", mode="replay")
     assert replay.request(request(), input_bound=0).action == {"kind": "done"}
